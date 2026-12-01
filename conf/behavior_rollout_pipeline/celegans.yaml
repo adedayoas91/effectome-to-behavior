@@ -11,7 +11,7 @@ readout:
   seed: 20261121
   hidden_width: 32
   alpha: 1.0
-  max_iter: 1000
+  max_iter: 5000
 rollout:
   support_frequency: 0.25
   ridge_alpha: 1.0

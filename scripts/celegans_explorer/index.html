@@ -50,6 +50,7 @@
           </label>
           <p id="selection-count" class="selection-count" role="status"></p>
           <ul id="neurons" class="neuron-list" aria-label="Neuron outputs"></ul>
+          <a class="matrix-link" href="#effectome-heading">View connectivity matrix</a>
         </section>
 
         <details id="groups-panel" class="groups">
@@ -94,6 +95,90 @@
           </div>
         </section>
 
+        <section class="panel dynamics" aria-labelledby="dynamics-heading">
+          <h2 id="dynamics-heading">Intervention dynamics</h2>
+          <p class="hint">Follow a target motif after disconnecting the selected neuron outputs.</p>
+          <form id="dynamics-form" class="dynamics-form">
+            <label for="dynamics-motif">Target motif</label>
+            <div class="dynamics-actions">
+              <select id="dynamics-motif" required disabled>
+                <option value="">Choose a motif</option>
+              </select>
+              <button id="dynamics-run" type="submit" disabled>Run analysis</button>
+            </div>
+            <label class="filter" for="dynamics-exploratory">
+              <input id="dynamics-exploratory" type="checkbox" disabled>
+              Show exploratory forecasts
+            </label>
+          </form>
+          <p id="dynamics-context" class="hint"></p>
+          <p id="dynamics-status" class="forecast-status" role="status">Waiting for a forecast origin.</p>
+          <details id="dynamics-validation" class="dynamics-validation" hidden>
+            <summary id="dynamics-validation-summary">Held-out lead-time check</summary>
+            <p id="dynamics-validation-context" class="hint"></p>
+            <table class="dynamics-scores">
+              <caption class="visually-hidden">Held-out mean Brier scores by forecast lead</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Lead (s)</th>
+                  <th scope="col">All-on Brier</th>
+                  <th scope="col">Training prevalence Brier</th>
+                </tr>
+              </thead>
+              <tbody id="dynamics-scores"></tbody>
+            </table>
+          </details>
+          <div id="dynamics-results" class="dynamics-results" hidden>
+            <div>
+              <h3 id="dynamics-timeline-heading">Motif probability by lead</h3>
+              <ul class="dynamics-legend" aria-label="Forecast series">
+                <li><span class="dynamics-line all-on" aria-hidden="true"></span>All on</li>
+                <li><span class="dynamics-line group-off" aria-hidden="true"></span>Selected outputs off</li>
+              </ul>
+              <canvas id="dynamics-timeline" role="img" aria-labelledby="dynamics-timeline-heading">
+                Use the lead control to read the paired probabilities.
+              </canvas>
+              <label class="dynamics-lead-control" for="dynamics-lead">
+                Forecast lead
+                <input id="dynamics-lead" type="range" min="0" max="0" value="0">
+              </label>
+              <output id="dynamics-point" for="dynamics-lead" class="dynamics-point"></output>
+            </div>
+            <div>
+              <h3>Group and member comparisons</h3>
+              <p id="dynamics-comparison-note" class="hint"></p>
+              <div class="dynamics-table-scroll" tabindex="0" role="region" aria-label="Group and member results">
+                <table class="dynamics-comparisons">
+                  <caption class="visually-hidden">Effects of switching off or restoring selected outputs</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Outputs</th>
+                      <th scope="col">Final probability</th>
+                      <th scope="col">Change vs all on</th>
+                      <th scope="col">Entered by end</th>
+                      <th scope="col">Median entry (s)</th>
+                      <th scope="col">Mean time in motif (s)</th>
+                      <th scope="col">Change vs group off</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dynamics-comparisons"></tbody>
+                </table>
+              </div>
+              <p id="dynamics-interaction" class="hint" hidden></p>
+            </div>
+            <div id="dynamics-matched" hidden>
+              <h3>Comparable starting states</h3>
+              <p id="dynamics-matched-summary" class="hint"></p>
+              <dl class="dynamics-matched-stats">
+                <div><dt>Median change</dt><dd id="dynamics-median"></dd></div>
+                <div><dt>Middle half of origins</dt><dd id="dynamics-spread"></dd></div>
+                <div><dt>Mean change</dt><dd id="dynamics-mean"></dd></div>
+              </dl>
+              <p id="dynamics-direction" class="hint"></p>
+            </div>
+          </div>
+        </section>
+
         <section class="panel trajectory" aria-labelledby="trajectory-heading">
           <div class="section-head">
             <h2 id="trajectory-heading">Motif-supervised trajectory</h2>
@@ -102,14 +187,53 @@
           <div class="trajectory-controls" role="group" aria-label="Trajectory view">
             <button id="trajectory-3d" type="button" aria-pressed="true">3D</button>
             <button id="trajectory-2d" type="button" aria-pressed="false">2D</button>
+            <div class="trajectory-zoom" role="group" aria-label="Zoom">
+              <button id="trajectory-zoom-out" type="button" aria-label="Zoom out" disabled>−</button>
+              <output id="trajectory-zoom-level" aria-label="Zoom level" aria-live="off">100%</output>
+              <button id="trajectory-zoom-in" type="button" aria-label="Zoom in" disabled>+</button>
+            </div>
             <button id="trajectory-reset" type="button" disabled>Reset view</button>
           </div>
-          <p id="trajectory-hint" class="hint">Drag or use arrow keys to rotate. Select a point to choose an origin.</p>
+          <p id="trajectory-hint" class="hint">Drag or use arrow keys to rotate. With the plot focused, scroll or use +/− to zoom. Select a point to choose an origin.</p>
           <canvas id="trajectory" tabindex="0" aria-describedby="trajectory-hint"
             aria-label="Motif trajectory with time as the third axis. The forecast origin is circled." role="img">
             Use the forecast slider to browse the trajectory.
           </canvas>
           <ul id="motif-legend" class="motif-legend" aria-label="Recorded motif colors"></ul>
+        </section>
+
+        <section class="panel effectome" aria-labelledby="effectome-heading">
+          <div class="section-head">
+            <h2 id="effectome-heading">Effectome connectivity matrix</h2>
+            <span id="effectome-fit" class="model-label" hidden></span>
+          </div>
+          <p id="effectome-help" class="hint">Rows are source neurons and columns are target neurons. Hover, tap, or use the arrow keys on the plot to inspect a connection.</p>
+          <div class="matrix-figure">
+            <div class="matrix-controls">
+              <label for="effectome-zoom">Zoom</label>
+              <select id="effectome-zoom" disabled>
+                <option value="1">Fit</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+              </select>
+              <button id="effectome-reset" type="button" disabled>Reset view</button>
+            </div>
+            <div id="effectome-viewport" class="matrix-viewport">
+              <canvas id="effectome-matrix" data-zoom="1" tabindex="0" role="img"
+                aria-label="Directed neuron connectivity matrix" aria-describedby="effectome-help effectome-cell">
+                Each cell is one source-to-target connection.
+              </canvas>
+            </div>
+            <div id="effectome-legend" class="matrix-legend" hidden>
+              <span>Color limits</span>
+              <span id="effectome-neg"></span>
+              <span class="matrix-scale" aria-hidden="true"></span>
+              <span id="effectome-pos"></span>
+              <span><i class="matrix-off" aria-hidden="true"></i>Switched off</span>
+            </div>
+            <p id="effectome-emphasis" class="hint" hidden></p>
+            <p id="effectome-cell" class="hint matrix-cell" role="status">Waiting for a fitted forecast.</p>
+          </div>
         </section>
 
         <p class="scope">This compares paired simulations from one observed state using the same noise draws. The readout predicts recorded fictive motor motifs.</p>

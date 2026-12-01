@@ -87,6 +87,7 @@ button:disabled, input:disabled, select:disabled { opacity: .58; cursor: default
 .neuron-switch input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
 .neuron-switch span { font-size: .77rem; width: 2ch; }
 .empty-list { color: var(--muted); padding: 10px 6px; font-size: .84rem; }
+.matrix-link { display: inline-block; margin: 8px 0 0 6px; color: var(--accent); font-size: .82rem; }
 .groups > summary { cursor: pointer; font-size: .88rem; font-weight: 650; }
 .group-actions { display: flex; gap: 6px; margin-top: 10px; }
 .groups .hint { margin-top: 6px; }
@@ -138,8 +139,58 @@ progress.disconnected::-moz-progress-bar { background: var(--disconnect); }
 .change.negative { color: #933638; font-weight: 650; }
 .forecast-details { margin-top: 12px; }
 
-.trajectory-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+.dynamics > .hint { margin-top: 5px; }
+.dynamics-form { display: grid; gap: 6px; margin: 14px 0 10px; }
+.dynamics-form > label:first-child { font-size: .83rem; font-weight: 650; }
+.dynamics-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; max-width: 360px; }
+.dynamics-actions button:not(:disabled) { color: white; background: var(--accent); border-color: var(--accent); }
+.dynamics-actions button:hover:not(:disabled) { background: #12594e; }
+.dynamics-form .filter { margin: 2px 0 0; }
+.dynamics .forecast-status { margin-top: 6px; }
+.dynamics-validation { margin-top: 5px; font-size: .82rem; }
+.dynamics-validation summary { font-weight: 650; cursor: pointer; }
+.dynamics-validation > .hint { margin: 6px 0 2px; }
+.dynamics-scores { max-width: 500px; }
+.dynamics-scores th:first-child { width: 23%; }
+.dynamics-scores th:last-child { width: 42%; }
+.dynamics-results { display: grid; gap: 18px; margin-top: 18px; }
+.dynamics-results > div { min-width: 0; }
+.dynamics-results > div > .hint { margin-top: 5px; }
+.dynamics-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; padding: 0; list-style: none; }
+.dynamics-legend li { display: flex; align-items: center; gap: 5px; font-size: .8rem; color: var(--muted); }
+.dynamics-line { display: inline-block; width: 1.15rem; border-top: 2px solid var(--disconnect); }
+.dynamics-line.all-on { border-top: 2px dashed var(--factual); }
+#dynamics-timeline { display: block; width: 100%; height: 245px; cursor: crosshair; }
+.dynamics-lead-control { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; font-size: .82rem; }
+.dynamics-lead-control input { flex: 1; min-width: 90px; max-width: 360px; margin: 0; accent-color: var(--accent); }
+.dynamics-point { display: block; margin-top: 4px; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.dynamics-table-scroll { overflow-x: auto; margin-top: 6px; }
+.dynamics-comparisons { min-width: 610px; }
+.dynamics-comparisons th:first-child { width: 23%; }
+.dynamics-comparisons th:last-child { width: 14%; }
+.dynamics-comparisons th:first-child button {
+  display: block;
+  min-height: 26px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  color: var(--accent);
+}
+.dynamics-matched-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px;
+  margin: 7px 0 0;
+}
+.dynamics-matched-stats > div { padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.dynamics-matched-stats dt { font-size: .75rem; color: var(--muted); }
+.dynamics-matched-stats dd { margin: 2px 0 0; font-size: .85rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+#effectome-emphasis { margin-top: 5px; color: #315a8f; font-weight: 650; }
+
+.trajectory-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 6px; }
 .trajectory-controls button[aria-pressed="true"] { background: #e4f3eb; color: var(--accent); border-color: #9cbfb1; }
+.trajectory-zoom { display: inline-flex; align-items: center; gap: 4px; margin-inline: 4px; }
+.trajectory-zoom button { min-width: 36px; font-size: 1rem; line-height: 1; }
+.trajectory-zoom output { min-width: 5ch; text-align: center; font-size: .8rem; font-variant-numeric: tabular-nums; }
 #trajectory {
   display: block;
   width: 100%;
@@ -155,6 +206,21 @@ progress.disconnected::-moz-progress-bar { background: var(--disconnect); }
 .motif-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 0; padding: 0; list-style: none; }
 .motif-legend li { display: flex; gap: 5px; align-items: center; font-size: .75rem; color: var(--muted); }
 .motif-legend canvas { width: 10px; height: 10px; margin: 0; border: 0; border-radius: 0; background: transparent; }
+.effectome > .hint { margin-top: 5px; }
+.matrix-figure { max-width: 580px; margin: 0 auto; }
+.matrix-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 8px; }
+.matrix-controls label { font-size: .83rem; font-weight: 650; }
+.matrix-controls select { width: auto; }
+.matrix-viewport { aspect-ratio: 1; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fafcfb; }
+#effectome-matrix { display: block; width: 100%; aspect-ratio: 1; cursor: crosshair; }
+#effectome-matrix[data-zoom="2"] { width: 200%; }
+#effectome-matrix[data-zoom="4"] { width: 400%; }
+#effectome-matrix:focus-visible { outline-offset: -2px; }
+.matrix-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: .76rem; }
+.matrix-legend > :last-child { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; }
+.matrix-scale { width: clamp(64px, 17vw, 128px); height: 8px; border-radius: 3px; background: linear-gradient(90deg, #315a8f, #f4f7f5, #a64527); }
+.matrix-off { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: #8a978f; }
+.matrix-cell { min-height: 2.5em; margin-top: 8px; overflow-wrap: anywhere; }
 .scope { font-size: .78rem; color: var(--muted); padding: 0 3px; }
 .visually-hidden {
   border: 0;
@@ -183,4 +249,5 @@ progress.disconnected::-moz-progress-bar { background: var(--disconnect); }
   .probability-entry span { text-align: left; }
   .swatch { display: none; }
   #trajectory { height: 210px; }
+  #dynamics-timeline { height: 210px; }
 }

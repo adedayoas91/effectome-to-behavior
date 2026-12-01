@@ -35,11 +35,15 @@ of those annotations from held-out fluorescence histories. [NoStim source](https
 - **Forecast categorical probabilities.** A pointwise supervised nonlinear
   readout uses a two-dimensional bottleneck and softmax over motifs seen
   in its fitting block. The numerical artifact stores the class order,
-  fitted weights and optimizer diagnostics. The full observed neural
-  state still evolves in the ridge-fitted additive tanh mechanism. Both
-  candidates decode each simulated terminal frame before averaging across
+  fitted weights and optimizer diagnostics. The readout standardizes its
+  inputs using the readout training block. It gives L-BFGS up to 5,000
+  iterations at the existing tolerance. The previous 1,000-iteration cap
+  interrupted the fits for worms 0, 1, and 2. The full observed neural state
+  evolves in the ridge-fitted additive tanh mechanism. Both candidates
+  decode each simulated terminal frame before averaging across
   frames and draws. Missing training motifs retain probability zero and
   their appearance in the holdout contributes to the reported error.
+  [scikit-learn optimizer settings](https://scikit-learn.org/stable/modules/generated/sklearn.neural_network.MLPClassifier.html)
 - **Keep the forecast decision causal in time.** The tuned rule uses six
   completed forecasts, zero threshold, three consecutive losses to fall
   back, and one favorable recovery forecast. It compares the squared
@@ -72,14 +76,19 @@ ROI IDs are local to each recording, so an ID shared by two worms may denote
 different neurons. Run a single worm for a named ROI comparison.
 
 Use a new `RUN_ID` if the chosen recordings, data path, implementation, or
-timing settings change. Re-running notebook 01 under the same configuration
-reuses completed forecast artifacts. The notebook outputs are JSON and CSV
+settings change. To refit a run made with the 1,000-iteration cap, set a
+fresh ID such as `motif-rollout-02` in all three notebooks and start at 00.
+Open that run in the explorer with
+`--run-root outputs/celegans-rollout/motif-rollout-02`.
+Re-running notebook 01 under the same configuration reuses completed
+forecast artifacts. The notebook outputs are JSON and CSV
 under `outputs/celegans-rollout/<RUN_ID>/`. Git history retains the retired estimator notebooks.
 
 ## Verification on the five bundled recordings
 
 All three notebooks executed in order in fresh Python 3.14 Jupyter kernels.
-The verification run saved 1,073 forecasts. An independent replay checked
+The original verification run used the 1,000-iteration cap and saved 1,073
+forecasts. An independent replay checked
 the forecast timing, probability normalization, selector decisions and
 per-origin scores. A recording-local ROI disconnection also replayed with
 the same factual states and innovation draws in every worm.
@@ -99,3 +108,23 @@ optimizer reached the configured iteration limit in worms 0, 1 and 2.
 Worms 0, 1 and 3 lacked the `nostate` motif in readout training and encountered
 it at 5, 4 and 8 evaluated origins, respectively. This pilot establishes
 executable fits and reports their held-out errors under the frozen settings.
+
+### Readout convergence rerun
+
+With a 5,000-iteration cap, all five readouts converged and the workflow
+scored 1,073 forecast origins. The same held-out comparison gave these
+selected forecast Brier scores. Lower is better.
+
+| Worm | Readout iterations with the higher cap | Brier at 1,000 cap | Brier at 5,000 cap |
+|---|---:|---:|---:|
+| 0 | 1,165 | 1.0806 | 1.0562 |
+| 1 | 1,124 | 1.1939 | 1.2085 |
+| 2 | 1,844 | 1.2024 | 1.2464 |
+| 3 | 881 | 0.8891 | 0.8891 |
+| 4 | 786 | 0.9907 | 0.9907 |
+
+Mean selected-forecast Brier across worms rose from 1.0713 to 1.0782.
+Training prevalence scored lower than the selected forecast for all five
+worms. The iteration increase lets the optimizer finish and addresses the
+warning seen in notebook 01.
+[Local rerun summary](../outputs/celegans-rollout/motif-rollout-02/summary.json)

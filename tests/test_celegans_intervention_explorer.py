@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -123,16 +124,22 @@ def saved_forecast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ForecastF
         ]
     )
 
-    root = tmp_path / "fixture-run"
+    root = tmp_path / explorer_module.RUNS / "fixture-run"
     case_path = root / f"worm-{_WORM}" / "forecasts.json"
     inventory = {"worm_index": _WORM, "recording_id": recording.identity.recording_id}
+    protocol = {
+        "implementation": "test-code",
+        "dataset_config_sha256": "test-data",
+        "packages": {"numpy": np.__version__},
+        "settings": {"rollout": {"seed": seed, "draws": draws, "ridge_alpha": penalty, "batch_size": 2}},
+    }
     preflight = {
-        "signature": "fixture-signature",
-        "protocol": {"settings": {"rollout": {"seed": seed, "draws": draws, "ridge_alpha": penalty}}},
+        "protocol": protocol,
         "worms": [inventory, {"worm_index": 5, "recording_id": "unfinished"}],
     }
+    _write_json(root / explorer_module.PREFLIGHT, {**preflight, "signature": content_fingerprint(preflight)})
     case = {
-        "signature": content_fingerprint((preflight["signature"], inventory)),
+        "signature": content_fingerprint((content_fingerprint(preflight), inventory)),
         "artifacts": {},
         "origins": plan.origins,
         "motif_names": motifs,
@@ -144,7 +151,7 @@ def saved_forecast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ForecastF
         "forecasts": {"selected": factual},
     }
     _write_json(case_path, case)
-    monkeypatch.setattr(explorer_module, "_load_preflight", lambda *_: preflight)
+    monkeypatch.setattr(explorer_module, "_protocol", lambda *_: {**protocol, "settings": {"rollout": {}}})
     monkeypatch.setattr(explorer_module, "_collect_worm", lambda *_: (recording, plan))
     explorer = explorer_module.Explorer(tmp_path, root)
     return ForecastFixture(explorer, case_path, plan.origins, neural, models, readout, config, factual)
@@ -174,6 +181,12 @@ def test_explorer_group_cut_replays_one_joint_forecast(saved_forecast, position,
     np.testing.assert_allclose(baseline["factual"], trial.factual[position], rtol=0, atol=1e-12)
     np.testing.assert_array_equal(baseline["disconnected"], baseline["factual"])
     np.testing.assert_array_equal(baseline["delta_pp"], np.zeros(3))
+    model = trial.models[position]
+    expected_edges = [
+        [int(source), int(target), model.cross_weights[source, target]]
+        for source, target in np.argwhere(model.support)
+    ]
+    np.testing.assert_allclose(baseline["effectome"], expected_edges, rtol=0, atol=1e-12)
 
     group = trial.explorer.intervene(_WORM, origin, [41, 2])
     expected = _paired_reference(
@@ -181,6 +194,7 @@ def test_explorer_group_cut_replays_one_joint_forecast(saved_forecast, position,
     )
     assert group["off"] == [2, 41]
     assert group["removed_edges"] == 3
+    assert group["effectome"] == baseline["effectome"]
     np.testing.assert_array_equal(group["factual"], baseline["factual"])
     np.testing.assert_allclose(group["disconnected"], expected, rtol=0, atol=1e-12)
     np.testing.assert_allclose(group["delta_pp"], 100 * (expected - trial.factual[position]), atol=1e-10)
@@ -201,6 +215,66 @@ def test_explorer_rejects_unknown_and_ineligible_inputs(saved_forecast):
         explorer.intervene(_WORM, origin, [0])
     with pytest.raises(ValueError, match="at most once"):
         explorer.intervene(_WORM, origin, [2, 2])
+    with pytest.raises(ValueError, match="at least one neuron"):
+        explorer.dynamics(_WORM, origin, [], 0)
+    with pytest.raises(ValueError, match="target motif"):
+        explorer.dynamics(_WORM, origin, [2], 3)
+
+
+def test_dynamics_qualifies_leads_and_compares_group_members_at_matched_origins(saved_forecast):
+    explorer = saved_forecast.explorer
+    origin = int(saved_forecast.origin[1])
+    target = (origin % 3 + 1) % 3
+    gated = explorer.dynamics(_WORM, origin, [41, 2], target)
+    validation = gated["validation"]
+    expected_steps = next(
+        (i for i, lead in enumerate(validation["leads"]) if lead["model_brier"] >= lead["prevalence_brier"]),
+        len(validation["leads"]),
+    )
+    assert validation["verified_steps"] == expected_steps
+    assert len(gated["timeline"]) == expected_steps
+    assert gated["exploratory"] is False
+
+    full = explorer.dynamics(_WORM, origin, [2, 41], target, exploratory=True)
+    assert full["exploratory"] is (expected_steps < saved_forecast.config.horizon)
+    assert len(full["timeline"]) == saved_forecast.config.horizon
+    terminal_points = full["timeline"][-saved_forecast.config.target_length :]
+    saved = explorer.intervene(_WORM, origin, [2, 41])
+    np.testing.assert_allclose(
+        np.mean([point["all_on"] for point in terminal_points]), saved["factual"][target],
+    )
+    np.testing.assert_allclose(
+        np.mean([point["group_off"] for point in terminal_points]), saved["disconnected"][target],
+    )
+    baseline, group, cut_a, cut_b, restore_a, restore_b = full["comparisons"]
+    assert [row["kind"] for row in full["comparisons"]] == [
+        "baseline", "group", "single", "single", "restore", "restore",
+    ]
+    assert restore_a["probability"] == cut_b["probability"]
+    assert restore_b["probability"] == cut_a["probability"]
+    assert restore_a["recovery_pp"] == pytest.approx(cut_b["delta_pp"] - group["delta_pp"])
+    assert full["interaction_pp"] == pytest.approx(group["delta_pp"] - cut_a["delta_pp"] - cut_b["delta_pp"])
+    assert baseline["entry_probability"] is not None
+    assert full["matched"]["origins"] == int(np.count_nonzero(saved_forecast.origin % 3 == origin % 3))
+
+
+def test_dynamics_hides_unqualified_results_and_handles_a_same_motif_single_cut(saved_forecast, monkeypatch):
+    explorer = saved_forecast.explorer
+    validation = explorer._lead_validation(_WORM)
+    monkeypatch.setattr(
+        explorer, "_lead_validation",
+        lambda _: explorer_module.LeadValidation(
+            validation.probabilities, validation.model_brier, validation.prevalence_brier, 0,
+        ),
+    )
+    origin = int(saved_forecast.origin[0])
+    blocked = explorer.dynamics(_WORM, origin, [2], origin % 3)
+    assert blocked["timeline"] == blocked["comparisons"] == []
+    assert blocked["matched"] is None
+    full = explorer.dynamics(_WORM, origin, [2], origin % 3, exploratory=True)
+    assert [row["kind"] for row in full["comparisons"]] == ["baseline", "group"]
+    assert all(row["entry_probability"] is None for row in full["comparisons"])
+    assert full["interaction_pp"] is None
 
 
 def test_explorer_requires_parity_with_saved_factual_probabilities(saved_forecast):
@@ -210,6 +284,32 @@ def test_explorer_requires_parity_with_saved_factual_probabilities(saved_forecas
     case_path.write_text(json.dumps(case))
     with pytest.raises(RuntimeError, match="saved factual forecast"):
         saved_forecast.explorer.intervene(_WORM, int(saved_forecast.origin[0]), [2])
+
+
+def test_default_explorer_skips_newer_run_with_different_implementation(saved_forecast):
+    original = saved_forecast.explorer
+    latest = original.run_root.with_name("incompatible")
+    preflight = json.loads((original.run_root / explorer_module.PREFLIGHT).read_text())
+    preflight.pop("signature")
+    preflight["protocol"]["implementation"] = "older-code"
+    signature = content_fingerprint(preflight)
+    _write_json(latest / explorer_module.PREFLIGHT, {**preflight, "signature": signature})
+    latest_case = latest / saved_forecast.case.relative_to(original.run_root)
+    _write_json(latest_case, {})
+    os.utime(saved_forecast.case, (100, 100))
+    assert explorer_module._open_explorer(original.repo).run_root == original.run_root
+    with pytest.raises(ValueError, match="incompatible differs in implementation"):
+        explorer_module._open_explorer(original.repo, latest)
+
+
+def test_explorer_checks_saved_preflight_fingerprint(saved_forecast):
+    original = saved_forecast.explorer
+    path = original.run_root / explorer_module.PREFLIGHT
+    tampered = json.loads(path.read_text())
+    tampered["protocol"]["settings"]["rollout"]["seed"] += 1
+    _write_json(path, tampered)
+    with pytest.raises(ValueError, match="invalid preflight fingerprint"):
+        explorer_module._open_explorer(original.repo, original.run_root)
 
 
 def test_explorer_query_parsing():

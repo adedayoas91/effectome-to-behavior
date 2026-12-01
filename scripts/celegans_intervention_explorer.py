@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from http import HTTPStatus
@@ -25,18 +25,49 @@ from effectome.experiments.celegans_rollout_data import WormPlan
 from effectome.experiments.manifold_validation import _verify_artifacts
 from effectome.experiments.structural_mechanism import AdditiveMechanism, MechanismRolloutConfig
 from effectome.workflows.celegans_rollout import (
+    PREFLIGHT,
     _collect_worm,
     _histories,
-    _load_preflight,
     _probabilities,
+    _protocol,
     _read,
     _rollout_config,
 )
 from effectome.workflows.resume import content_fingerprint
+from scripts.paired_motif_dynamics import decoded_paths, motif_summary
 
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = Path(__file__).with_name("celegans_explorer")
+RUNS = Path("outputs/celegans-rollout")
 logger = logging.getLogger(__name__)
+
+
+def _load_replay_preflight(repo: Path, run_root: Path) -> dict[str, Any]:
+    frozen = _read(run_root / PREFLIGHT, "00_data_and_timing.ipynb")
+    if not isinstance(frozen, dict) or not isinstance(frozen.get("protocol"), dict):
+        raise ValueError(f"Run {run_root.name} has an invalid preflight.")
+    content = {key: value for key, value in frozen.items() if key != "signature"}
+    if frozen.get("signature") != content_fingerprint(content):
+        raise ValueError(f"Run {run_root.name} has an invalid preflight fingerprint.")
+
+    current = _protocol(repo)
+    saved = frozen["protocol"]
+    # Replay uses the saved settings and fitted support without repeating training.
+    checks = {
+        "implementation": "implementation",
+        "dataset_config_sha256": "dataset configuration",
+        "packages": "package versions",
+    }
+    changed = [
+        label for key, label in checks.items()
+        if content_fingerprint(saved.get(key)) != content_fingerprint(current[key])
+    ]
+    if changed:
+        raise ValueError(
+            f"Run {run_root.name} differs in {', '.join(changed)}. "
+            "Use its original project environment or refit with a new RUN_ID starting from notebook 00."
+        )
+    return frozen
 
 
 def _ordered_ids(values: Sequence[int]) -> tuple[int, ...]:
@@ -97,11 +128,15 @@ class WormReplay:
         return self.recording.metadata["state_names"]
 
     def model_at(self, position: int, ridge_alpha: float) -> AdditiveMechanism:
-        if self.selected[position]:
-            origins = self.plan.origins[position : position + 1]
-            observed_history = _histories(self.neural, origins, self.plan.history)
-            return fit_timing_mechanisms(observed_history, self.pooled.support, ridge_alpha)[0]
-        return self.pooled
+        return self.models_at(np.array([position]), ridge_alpha)[0]
+
+    def models_at(self, positions: np.ndarray, ridge_alpha: float) -> tuple[AdditiveMechanism, ...]:
+        local = self.selected[positions]
+        if not local.any():
+            return (self.pooled,) * len(positions)
+        history = _histories(self.neural, self.plan.origins[positions[local]], self.plan.history)
+        fitted = iter(fit_timing_mechanisms(history, self.pooled.support, ridge_alpha))
+        return tuple(next(fitted) if selected else self.pooled for selected in local)
 
     def forecast(
         self, model: AdditiveMechanism, origin: int, disconnected: tuple[int, ...] = ()
@@ -115,6 +150,16 @@ class WormReplay:
             output_width=self.readout.n_classes,
             disconnected=disconnected,
         )[0]
+
+    def paths(
+        self, model: AdditiveMechanism, position: int, disconnected: tuple[int, ...] = ()
+    ) -> np.ndarray:
+        origin = int(self.plan.origins[position])
+        decoded = decoded_paths(
+            model, self.neural[origin], origin, self.readout, self.config,
+            output_width=self.readout.n_classes, disconnected=disconnected,
+        )
+        return _probabilities(decoded, (self.config.n_rollouts, self.config.horizon, self.readout.n_classes))
 
     def metadata(self, index: int) -> dict[str, Any]:
         names = self.recording.metadata
@@ -152,13 +197,21 @@ class WormReplay:
         }
 
 
+@dataclass(frozen=True)
+class LeadValidation:
+    probabilities: np.ndarray
+    model_brier: np.ndarray
+    prevalence_brier: np.ndarray
+    verified_steps: int
+
+
 class Explorer:
     """Read one run and replay its selected mechanism at held-out forecast origins."""
 
     def __init__(self, repo: Path, run_root: Path) -> None:
         self.repo = repo
         self.run_root = run_root
-        self.preflight = _load_preflight(repo, run_root)
+        self.preflight = _load_replay_preflight(repo, run_root)
         self.settings = self.preflight["protocol"]["settings"]
         self.inventory = {
             item["worm_index"]: item
@@ -171,6 +224,7 @@ class Explorer:
             )
         self._worm = lru_cache(maxsize=5)(self._load_worm)
         self._factual = lru_cache(maxsize=32)(self._replay_selected)
+        self._lead_validation = lru_cache(maxsize=5)(self._validate_leads)
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -203,7 +257,9 @@ class Explorer:
             raise RuntimeError("The selected mechanism could not reproduce its saved factual forecast.")
         return model, factual
 
-    def intervene(self, index: int, origin: int, off: Sequence[int]) -> dict[str, Any]:
+    def _selection(
+        self, index: int, origin: int, off: Sequence[int]
+    ) -> tuple[WormReplay, int, tuple[int, ...], tuple[int, ...]]:
         if isinstance(origin, bool) or not isinstance(origin, Integral):
             raise ValueError("Choose an integer forecast origin from the held-out grid.")
         origin = int(origin)
@@ -218,8 +274,14 @@ class Explorer:
         if missing:
             raise ValueError(f"Recording-local ROI IDs not found: {sorted(missing)}")
         removed = tuple(lookup[roi] for roi in selected_ids)
+        return worm, position, selected_ids, removed
+
+    def intervene(self, index: int, origin: int, off: Sequence[int]) -> dict[str, Any]:
+        worm, position, selected_ids, removed = self._selection(index, origin, off)
+        origin = int(worm.plan.origins[position])
         model, factual = self._factual(index, position)
         disconnected = worm.forecast(model, origin, removed) if removed else factual
+        sources, targets = np.nonzero(model.support)
         return {
             "worm": index,
             "origin": origin,
@@ -234,7 +296,161 @@ class Explorer:
             "disconnected": disconnected.tolist(),
             "delta_pp": (100 * (disconnected - factual)).tolist(),
             "removed_edges": int(model.support[list(removed), :].sum()),
+            "effectome": [
+                [int(source), int(target), float(model.cross_weights[source, target])]
+                for source, target in zip(sources, targets, strict=True)
+            ],
         }
+
+    def _models(
+        self, worm: WormReplay, positions: np.ndarray,
+    ) -> Iterator[tuple[int, AdditiveMechanism]]:
+        rollout = self.settings["rollout"]
+        batch_size = rollout["batch_size"]
+        for offset in range(0, len(positions), batch_size):
+            batch = positions[offset : offset + batch_size]
+            models = worm.models_at(batch, rollout["ridge_alpha"])
+            yield from zip(map(int, batch), models, strict=True)
+
+    def _validate_leads(self, index: int) -> LeadValidation:
+        worm = self._worm(index)
+        positions = np.arange(len(worm.plan.origins))
+        probabilities = np.stack([
+            worm.paths(model, position).mean(axis=0) for position, model in self._models(worm, positions)
+        ])
+        terminal = probabilities[:, -worm.config.target_length :].mean(axis=1)
+        if not np.allclose(terminal, worm.saved_probabilities, rtol=0, atol=1e-10):
+            raise RuntimeError("The time-resolved replay could not reproduce its saved factual forecasts.")
+        observed = worm.recording.behavior["motif"]
+        classes = worm.readout.n_classes
+        steps = np.arange(1, worm.config.horizon + 1)
+        targets = np.eye(classes)[observed[worm.plan.origins[:, None] + steps]]
+        training_labels = observed[: worm.plan.readout_stop]
+        prevalence = np.bincount(training_labels, minlength=classes) / len(training_labels)
+        model_brier = np.square(probabilities - targets).sum(axis=-1).mean(axis=0)
+        prevalence_brier = np.square(prevalence - targets).sum(axis=-1).mean(axis=0)
+        failures = np.flatnonzero(model_brier >= prevalence_brier)
+        verified_steps = int(failures[0]) if failures.size else worm.config.horizon
+        return LeadValidation(probabilities, model_brier, prevalence_brier, verified_steps)
+
+    def _matched_changes(
+        self,
+        worm: WormReplay,
+        validation: LeadValidation,
+        positions: np.ndarray,
+        removed: tuple[int, ...],
+        step: int,
+        motif: int,
+    ) -> dict[str, int | float]:
+        intact = validation.probabilities[positions, step - 1, motif]
+        changes = np.asarray([
+            worm.paths(model, position, removed)[:, step - 1, motif].mean()
+            for position, model in self._models(worm, positions)
+        ]) - intact
+        changes = 100 * np.where(np.abs(changes) < 1e-12, 0.0, changes)
+        q25, median, q75 = np.quantile(changes, [0.25, 0.50, 0.75])
+        return {
+            "origins": len(positions),
+            "median_delta_pp": float(median),
+            "q25_delta_pp": float(q25),
+            "q75_delta_pp": float(q75),
+            "mean_delta_pp": float(changes.mean()),
+            "target_probability_increased": int(np.count_nonzero(changes > 0)),
+            "target_probability_decreased": int(np.count_nonzero(changes < 0)),
+        }
+
+    def dynamics(
+        self, index: int, origin: int, off: Sequence[int], motif: int, *, exploratory: bool = False,
+    ) -> dict[str, Any]:
+        worm, position, selected_ids, removed = self._selection(index, origin, off)
+        if not selected_ids:
+            raise ValueError("Switch off at least one neuron to compare its effect.")
+        if isinstance(motif, bool) or not isinstance(motif, Integral) or not 0 <= motif < len(worm.motifs):
+            raise ValueError("Choose a target motif from the selected recording.")
+        labels = worm.recording.behavior["motif"]
+        origin = int(worm.plan.origins[position])
+        starting = int(labels[origin])
+        seconds_per_step = 1 / worm.recording.fps
+        validation = self._lead_validation(index)
+        steps = worm.config.horizon if exploratory else validation.verified_steps
+        result: dict[str, Any] = {
+            "worm": index,
+            "origin": origin,
+            "target_motif": worm.motifs[motif],
+            "starting_motif": worm.motifs[starting],
+            "exploratory": steps > validation.verified_steps,
+            "validation": {
+                "origins": len(worm.plan.origins),
+                "verified_steps": validation.verified_steps,
+                "leads": [
+                    {"seconds": (step + 1) * seconds_per_step,
+                     "model_brier": float(model), "prevalence_brier": float(prevalence)}
+                    for step, (model, prevalence) in enumerate(
+                        zip(validation.model_brier, validation.prevalence_brier, strict=True)
+                    )
+                ],
+            },
+            "timeline": [],
+            "comparisons": [],
+            "interaction_pp": None,
+            "matched": None,
+        }
+        if not steps:
+            return result
+
+        model, _ = self._factual(index, position)
+        intact = worm.paths(model, position)[:, :steps]
+        disconnected = worm.paths(model, position, removed)[:, :steps]
+        all_on_summary = motif_summary(
+            intact, target=motif, start=starting, seconds_per_step=seconds_per_step,
+        )
+        group_summary = motif_summary(
+            disconnected, target=motif, start=starting, seconds_per_step=seconds_per_step,
+        )
+        all_on_prob = all_on_summary["probability"]
+        group_prob = group_summary["probability"]
+        summaries = {(): all_on_summary, removed: group_summary}
+
+        def comparison(kind: str, roi: int | None, cut: tuple[int, ...]) -> dict[str, Any]:
+            if cut not in summaries:
+                paths = worm.paths(model, position, cut)[:, :steps]
+                summaries[cut] = motif_summary(
+                    paths, target=motif, start=starting, seconds_per_step=seconds_per_step,
+                )
+            summary = summaries[cut]
+            probability = summary["probability"]
+            return {
+                "kind": kind, "roi": roi, **summary,
+                "delta_pp": 100 * (probability - all_on_prob),
+                "recovery_pp": 100 * (probability - group_prob) if kind == "restore" else None,
+            }
+
+        comparisons = [comparison("baseline", None, ()), comparison("group", None, removed)]
+        if len(removed) > 1:
+            members = list(zip(selected_ids, removed, strict=True))
+            singles = [comparison("single", roi, (row,)) for roi, row in members]
+            comparisons.extend(singles)
+            comparisons.extend(
+                comparison("restore", roi, tuple(other for other in removed if other != row))
+                for roi, row in members
+            )
+            if len(removed) == 2:
+                single_changes = sum(row["delta_pp"] for row in singles)
+                result["interaction_pp"] = comparisons[1]["delta_pp"] - single_changes
+
+        other_starts = labels[worm.plan.origins] == starting
+        result["timeline"] = [
+            {"seconds": (step + 1) * seconds_per_step, "all_on": float(all_on),
+             "group_off": float(group_off), "delta_pp": 100 * float(group_off - all_on)}
+            for step, (all_on, group_off) in enumerate(
+                zip(intact[:, :, motif].mean(axis=0), disconnected[:, :, motif].mean(axis=0), strict=True)
+            )
+        ]
+        result["comparisons"] = comparisons
+        result["matched"] = self._matched_changes(
+            worm, validation, np.flatnonzero(other_starts), removed, steps, motif,
+        )
+        return result
 
 
 def _integer_query(query: dict[str, list[str]], name: str) -> int:
@@ -302,6 +518,15 @@ def handler_for(explorer: Explorer) -> type[BaseHTTPRequestHandler]:
                         _integer_query(query, "worm"), _integer_query(query, "origin"), _off_query(query)
                     )
                     self._json(HTTPStatus.OK, payload)
+                elif request.path == "/api/dynamics":
+                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=5)
+                    exploratory = _integer_query(query, "exploratory")
+                    if exploratory not in (0, 1):
+                        raise ValueError("Set exploratory to 0 or 1.")
+                    self._json(HTTPStatus.OK, explorer.dynamics(
+                        _integer_query(query, "worm"), _integer_query(query, "origin"), _off_query(query),
+                        _integer_query(query, "motif"), exploratory=bool(exploratory),
+                    ))
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Page not found."})
             except ValueError as error:
@@ -317,18 +542,43 @@ def handler_for(explorer: Explorer) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def _default_run(repo: Path) -> Path:
-    root = repo / "outputs" / "celegans-rollout"
-    primary = root / "motif-rollout-01"
-    verification = root / "verification-01"
-    if any(primary.glob("worm-*/forecasts.json")) or not any(verification.glob("worm-*/forecasts.json")):
-        return primary
-    return verification
+def _run_id(value: str) -> str:
+    if not value.strip() or value in {".", ".."} or "/" in value or "\\" in value:
+        raise argparse.ArgumentTypeError("Use the notebook RUN_ID alone, or --run-root for a directory.")
+    return value
+
+
+def _open_explorer(repo: Path, run_root: Path | None = None) -> Explorer:
+    if run_root is not None:
+        return Explorer(repo, run_root.resolve())
+
+    root = repo / RUNS
+    forecasts = sorted(
+        (path for path in root.glob("*/worm-*/forecasts.json") if path.is_file()),
+        key=lambda path: (path.stat().st_mtime_ns, path.parent.parent.name),
+        reverse=True,
+    )
+    runs = dict.fromkeys(path.parent.parent for path in forecasts)
+    failures = []
+    for run in runs:
+        try:
+            return Explorer(repo, run)
+        except (OSError, ValueError) as error:
+            failures.append(f"{run.name}: {error}")
+    if failures:
+        raise ValueError("Could not open a saved run.\n" + "\n".join(failures))
+    raise FileNotFoundError(f"No fitted runs under {root}. Run notebooks 00 and 01 first.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    run = parser.add_mutually_exclusive_group()
+    run.add_argument(
+        "--run-id",
+        type=_run_id,
+        help="notebook RUN_ID under outputs/celegans-rollout (default: latest replayable run)",
+    )
+    run.add_argument(
         "--run-root",
         type=Path,
         help="directory containing preflight.json and worm forecasts",
@@ -339,7 +589,8 @@ def main() -> None:
         parser.error("--port must be between 0 and 65535")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        explorer = Explorer(REPO, (args.run_root or _default_run(REPO)).resolve())
+        run_root = REPO / RUNS / args.run_id if args.run_id is not None else args.run_root
+        explorer = _open_explorer(REPO, run_root)
         with (
             threadpool_limits(limits=1),
             HTTPServer(("127.0.0.1", args.port), handler_for(explorer)) as server,

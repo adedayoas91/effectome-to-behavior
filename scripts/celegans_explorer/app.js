@@ -25,15 +25,56 @@ const ui = {
   probabilities: byId("probabilities"),
   model: byId("model"),
   details: byId("forecast-details"),
+  dynamicsForm: byId("dynamics-form"),
+  dynamicsMotif: byId("dynamics-motif"),
+  dynamicsExploratory: byId("dynamics-exploratory"),
+  dynamicsRun: byId("dynamics-run"),
+  dynamicsContext: byId("dynamics-context"),
+  dynamicsStatus: byId("dynamics-status"),
+  dynamicsValidation: byId("dynamics-validation"),
+  dynamicsValidationSummary: byId("dynamics-validation-summary"),
+  dynamicsValidationContext: byId("dynamics-validation-context"),
+  dynamicsScores: byId("dynamics-scores"),
+  dynamicsResults: byId("dynamics-results"),
+  dynamicsHeading: byId("dynamics-timeline-heading"),
+  dynamicsCanvas: byId("dynamics-timeline"),
+  dynamicsLead: byId("dynamics-lead"),
+  dynamicsPoint: byId("dynamics-point"),
+  dynamicsComparisonNote: byId("dynamics-comparison-note"),
+  dynamicsComparisons: byId("dynamics-comparisons"),
+  dynamicsInteraction: byId("dynamics-interaction"),
+  dynamicsMatched: byId("dynamics-matched"),
+  dynamicsMatchedSummary: byId("dynamics-matched-summary"),
+  dynamicsMedian: byId("dynamics-median"),
+  dynamicsSpread: byId("dynamics-spread"),
+  dynamicsMean: byId("dynamics-mean"),
+  dynamicsDirection: byId("dynamics-direction"),
   canvas: byId("trajectory"),
   view3d: byId("trajectory-3d"),
   view2d: byId("trajectory-2d"),
+  zoomOut: byId("trajectory-zoom-out"),
+  zoomIn: byId("trajectory-zoom-in"),
+  zoomLevel: byId("trajectory-zoom-level"),
   resetView: byId("trajectory-reset"),
   trajectoryHint: byId("trajectory-hint"),
   observedMotif: byId("observed-motif"),
   legend: byId("motif-legend"),
+  effectomeCanvas: byId("effectome-matrix"),
+  effectomeViewport: byId("effectome-viewport"),
+  effectomeFit: byId("effectome-fit"),
+  effectomeZoom: byId("effectome-zoom"),
+  effectomeReset: byId("effectome-reset"),
+  effectomeLegend: byId("effectome-legend"),
+  effectomeNegative: byId("effectome-neg"),
+  effectomePositive: byId("effectome-pos"),
+  effectomeCell: byId("effectome-cell"),
+  effectomeEmphasis: byId("effectome-emphasis"),
 };
 const defaultCamera = { yaw: 0.72, pitch: 0.50 };
+const defaultZoom = { scale: 1, offsetX: 0, offsetY: 0 };
+const zoomStep = 1.25;
+const minZoom = 0.5, maxZoom = 5;
+const zoomHint = "With the plot focused, scroll or use +/− to zoom. Select a point to choose an origin.";
 const state = {
   run: null,
   worm: null,
@@ -43,8 +84,15 @@ const state = {
   wormRequest: null,
   forecastRequest: null,
   forecastTimer: null,
+  dynamicsRequest: null,
+  dynamicsTimeline: [],
+  effectome: null,
+  matrixCell: null,
+  matrixEmphasis: null,
+  matrixGeometry: null,
   plottedPoints: [],
   trajectoryView: "3d",
+  zoom: { "3d": defaultZoom, "2d": defaultZoom },
   camera: { ...defaultCamera },
   rotation: null,
   rotated: false,
@@ -92,7 +140,14 @@ function clearForecast(message) {
 
 function queueForecast() {
   cancelForecast();
-  if (!origin()) return;
+  resetDynamics();
+  const current = origin();
+  if (!current) return;
+  if (state.effectome?.origin !== current.sample) {
+    state.effectome = null;
+    ui.effectomeCell.textContent = "Loading fitted weights…";
+  }
+  drawEffectome();
   clearForecast("Calculating paired forecasts…");
   state.forecastTimer = setTimeout(renderForecast, 100);
 }
@@ -109,11 +164,16 @@ function probabilityCell(motif, label, probability, style) {
   return cell;
 }
 
-function differenceCell(delta) {
+function formatDifference(delta) {
   const value = Math.abs(delta) < 0.005 ? 0 : delta;
   const sign = value < 0 ? "−" : value > 0 ? "+" : "";
+  return `${sign}${Math.abs(value).toFixed(2)} pp`;
+}
+
+function differenceCell(delta) {
+  const value = Math.abs(delta) < 0.005 ? 0 : delta;
   const cls = value < 0 ? " negative" : value > 0 ? " positive" : "";
-  return element("td", `${sign}${Math.abs(value).toFixed(2)} pp`, `change${cls}`);
+  return element("td", formatDifference(value), `change${cls}`);
 }
 
 async function renderForecast() {
@@ -143,6 +203,9 @@ async function renderForecast() {
     ui.probabilities.replaceChildren(...rows);
     ui.model.textContent = result.model === "local" ? "Trailing local fit" : "Pooled fit";
     ui.model.hidden = false;
+    if (state.effectome?.origin !== result.origin) {
+      showEffectome(result);
+    }
     const links = result.removed_edges === 1 ? "edge" : "edges";
     setStatus(result.off.length
       ? `${result.removed_edges} outgoing ${links} removed in the joint simulation`
@@ -154,6 +217,244 @@ async function renderForecast() {
     if (state.forecastRequest === controller && !controller.signal.aborted) {
       setStatus(error.message, true);
       ui.table.setAttribute("aria-busy", "false");
+      if (!state.effectome) ui.effectomeCell.textContent = "Fitted weights unavailable.";
+    }
+  }
+}
+
+function setDynamicsStatus(message, failed = false) {
+  if (ui.dynamicsStatus.textContent !== message) ui.dynamicsStatus.textContent = message;
+  ui.dynamicsStatus.classList.toggle("error", failed);
+}
+
+function resetDynamics() {
+  state.dynamicsRequest?.abort();
+  state.dynamicsRequest = null;
+  state.dynamicsTimeline = [];
+  ui.dynamicsValidation.hidden = ui.dynamicsResults.hidden = true;
+  ui.dynamicsResults.setAttribute("aria-busy", "false");
+  if (state.matrixEmphasis !== null) {
+    state.matrixEmphasis = null;
+    drawEffectome();
+  }
+  const current = origin();
+  const count = state.off.size;
+  ui.dynamicsMotif.disabled = ui.dynamicsExploratory.disabled = !current;
+  ui.dynamicsRun.disabled = !current || !count || ui.dynamicsMotif.value === "";
+  ui.dynamicsContext.textContent = current
+    ? `Starting motif ${state.worm.motifs[current.observed_motif]} · ${count} ${count === 1 ? "neuron" : "neurons"} off`
+    : "";
+  if (!current) setDynamicsStatus("Waiting for a forecast origin.");
+  else if (!count) setDynamicsStatus("Turn off one or more neuron outputs to compare.");
+  else if (ui.dynamicsMotif.value === "") setDynamicsStatus("Choose a target motif.");
+  else setDynamicsStatus("Run the analysis for this selection.");
+}
+
+function analysisProbability(probability) {
+  return probability === null ? "—" : `${(probability * 100).toFixed(1)}%`;
+}
+
+function analysisSeconds(seconds) {
+  return seconds === null ? "—" : seconds.toFixed(2);
+}
+
+function drawDynamicsTimeline() {
+  const points = state.dynamicsTimeline;
+  const canvas = ui.dynamicsCanvas;
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!points.length || width <= 64 || height <= 56) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(ratio, ratio);
+  const left = 44, right = width - 18, top = 14, bottom = height - 42;
+  const end = points.at(-1).seconds;
+  const x = (seconds) => left + seconds / end * (right - left);
+  const y = (probability) => bottom - probability * (bottom - top);
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillStyle = "#516560";
+  ctx.textAlign = "right";
+  for (const tick of [0, 0.25, 0.5, 0.75, 1]) {
+    ctx.strokeStyle = "#dce6e0";
+    ctx.beginPath();
+    ctx.moveTo(left, y(tick));
+    ctx.lineTo(right, y(tick));
+    ctx.stroke();
+    ctx.fillText(`${tick * 100}%`, left - 6, y(tick) + 3);
+  }
+  ctx.textAlign = "center";
+  const step = Math.max(1, Math.ceil(points.length / 4));
+  ctx.fillText("0", left, bottom + 16);
+  for (let i = step - 1; i < points.length - 1; i += step) {
+    ctx.fillText(analysisSeconds(points[i].seconds), x(points[i].seconds), bottom + 16);
+  }
+  ctx.fillText(analysisSeconds(end), right, bottom + 16);
+  ctx.fillText("Seconds after intervention", (left + right) / 2, height - 6);
+
+  const selected = points[Number(ui.dynamicsLead.value)];
+  ctx.strokeStyle = "#a7b8ad";
+  ctx.beginPath();
+  ctx.moveTo(x(selected.seconds), top);
+  ctx.lineTo(x(selected.seconds), bottom);
+  ctx.stroke();
+  for (const [key, color, dash] of [
+    ["all_on", "#54647c", [5, 4]],
+    ["group_off", "#177468", []],
+  ]) {
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    for (const [i, point] of points.entries()) {
+      if (i === 0) ctx.moveTo(x(point.seconds), y(point[key]));
+      else ctx.lineTo(x(point.seconds), y(point[key]));
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(x(point.seconds), y(point[key]), point === selected ? 4 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function selectDynamicsLead(index) {
+  const point = state.dynamicsTimeline[index];
+  if (!point) return;
+  ui.dynamicsLead.value = index;
+  const lead = `${analysisSeconds(point.seconds)} s`;
+  ui.dynamicsLead.setAttribute("aria-valuetext", lead);
+  ui.dynamicsPoint.textContent = `${lead} · All on ${analysisProbability(point.all_on)} · Selected outputs off ${analysisProbability(point.group_off)} · ${formatDifference(point.delta_pp)}`;
+  drawDynamicsTimeline();
+}
+
+function pickDynamicsLead(event) {
+  const points = state.dynamicsTimeline;
+  if (!points.length) return;
+  const rect = ui.dynamicsCanvas.getBoundingClientRect();
+  if (rect.width <= 64) return;
+  const seconds = (event.clientX - rect.left - 44) / (rect.width - 62) * points.at(-1).seconds;
+  const nearest = points.reduce((best, point, index) => (
+    Math.abs(point.seconds - seconds) < Math.abs(points[best].seconds - seconds) ? index : best
+  ), 0);
+  selectDynamicsLead(nearest);
+}
+
+function comparisonRows(comparisons) {
+  const names = new Map(state.worm.neurons.map(({ id, name, raw_name }) => [
+    id, [name || raw_name, `ROI ${id}`].filter(Boolean).join(" · "),
+  ]));
+  return comparisons.map((comparison) => {
+    const row = element("tr");
+    const label = names.get(comparison.roi) || `ROI ${comparison.roi}`;
+    const conditions = {
+      baseline: "All on", group: "Selected outputs off", single: `Only ${label} off`, restore: `Restore ${label}`,
+    };
+    const condition = element("th", conditions[comparison.kind]);
+    condition.scope = "row";
+    if (comparison.kind === "restore") {
+      const link = element("button", "Show in matrix");
+      link.type = "button";
+      link.setAttribute("aria-label", `Show outgoing links from ${label} in the matrix`);
+      link.addEventListener("click", () => emphasizeEffectomeSource(comparison.roi, label));
+      condition.append(link);
+    }
+    row.append(
+      condition,
+      element("td", analysisProbability(comparison.probability)),
+      differenceCell(comparison.delta_pp),
+      element("td", analysisProbability(comparison.entry_probability)),
+      element("td", analysisSeconds(comparison.median_entry_seconds)),
+      element("td", analysisSeconds(comparison.occupancy_seconds)),
+      comparison.recovery_pp === null ? element("td", "—") : differenceCell(comparison.recovery_pp),
+    );
+    return row;
+  });
+}
+
+function renderDynamics(result) {
+  const { validation, timeline, comparisons, matched, starting_motif: starting, target_motif: target } = result;
+  ui.dynamicsValidation.hidden = false;
+  ui.dynamicsValidation.open = timeline.length === 0;
+  ui.dynamicsValidationSummary.textContent =
+    `Held-out lead-time check · ${validation.verified_steps} of ${validation.leads.length} consecutive leads`;
+  ui.dynamicsValidationContext.textContent =
+    `Lower Brier is better. A lead qualifies when the all-on forecast beats training prevalence across ${validation.origins} held-out origins. The default horizon ends at the first lead that misses this check.`;
+  ui.dynamicsScores.replaceChildren(...validation.leads.map((lead) => {
+    const row = element("tr");
+    row.append(
+      element("td", analysisSeconds(lead.seconds)),
+      element("td", lead.model_brier.toFixed(3)),
+      element("td", lead.prevalence_brier.toFixed(3)),
+    );
+    return row;
+  }));
+  if (!timeline.length) {
+    setDynamicsStatus("Training prevalence matched or beat the first forecast lead. Select Show exploratory forecasts to inspect the fitted response.");
+    return;
+  }
+  setDynamicsStatus(result.exploratory
+    ? "Exploratory model forecasts include leads beyond the held-out check."
+    : "Model forecasts use leads that passed the held-out check.");
+  ui.dynamicsResults.hidden = false;
+  ui.dynamicsHeading.textContent = `${target} probability by lead`;
+  state.dynamicsTimeline = timeline;
+  ui.dynamicsLead.max = timeline.length - 1;
+  ui.dynamicsLead.disabled = timeline.length < 2;
+  selectDynamicsLead(timeline.length - 1);
+  ui.dynamicsComparisons.replaceChildren(...comparisonRows(comparisons));
+  const entryNote = starting === target
+    ? "Entry timing applies when the target differs from the starting motif."
+    : "Median entry time uses only draws that entered the target motif.";
+  ui.dynamicsComparisonNote.textContent =
+    `Entry and time in motif use the most-probable label at each step of each simulated path. ${entryNote}`;
+  ui.dynamicsInteraction.hidden = result.interaction_pp === null;
+  if (!ui.dynamicsInteraction.hidden) {
+    ui.dynamicsInteraction.textContent =
+      `Pair interaction at the final lead ${formatDifference(result.interaction_pp)}. This is the joint change minus the two single-neuron changes.`;
+  }
+  ui.dynamicsMatched.hidden = !matched;
+  if (matched) {
+    ui.dynamicsMatchedSummary.textContent =
+      `Final change in ${target} probability across ${matched.origins} held-out origins starting in ${starting}.`;
+    ui.dynamicsMedian.textContent = formatDifference(matched.median_delta_pp);
+    ui.dynamicsSpread.textContent = `${formatDifference(matched.q25_delta_pp)} to ${formatDifference(matched.q75_delta_pp)}`;
+    ui.dynamicsMean.textContent = formatDifference(matched.mean_delta_pp);
+    const unchanged = matched.origins - matched.target_probability_increased - matched.target_probability_decreased;
+    ui.dynamicsDirection.textContent =
+      `${matched.target_probability_increased} increased · ${matched.target_probability_decreased} decreased · ${unchanged} unchanged`;
+  }
+}
+
+async function runDynamics(event) {
+  event.preventDefault();
+  const current = origin();
+  if (ui.dynamicsRun.disabled || !current) return;
+  resetDynamics();
+  const controller = new AbortController();
+  state.dynamicsRequest = controller;
+  ui.dynamicsRun.disabled = true;
+  ui.dynamicsResults.setAttribute("aria-busy", "true");
+  setDynamicsStatus("Checking forecast leads and running paired simulations…");
+  try {
+    const result = await getJson("/api/dynamics", {
+      worm: state.worm.id,
+      origin: current.sample,
+      off: [...state.off].sort((a, b) => a - b).join(","),
+      motif: ui.dynamicsMotif.value,
+      exploratory: ui.dynamicsExploratory.checked ? "1" : "0",
+    }, controller.signal);
+    if (state.dynamicsRequest === controller) renderDynamics(result);
+  } catch (error) {
+    if (state.dynamicsRequest === controller) setDynamicsStatus(error.message, true);
+  } finally {
+    if (state.dynamicsRequest === controller) {
+      state.dynamicsRequest = null;
+      ui.dynamicsRun.disabled = false;
+      ui.dynamicsResults.setAttribute("aria-busy", "false");
     }
   }
 }
@@ -301,25 +602,205 @@ function renderLegend() {
   ui.legend.replaceChildren(...markers);
 }
 
+function showEffectome(result) {
+  const n = state.worm.neurons.length;
+  const weights = new Map();
+  const magnitudes = [];
+  for (const [row, column, weight] of result.effectome) {
+    weights.set(row * n + column, weight);
+    if (weight !== 0) magnitudes.push(Math.abs(weight));
+  }
+  magnitudes.sort((a, b) => a - b);
+  const limit = magnitudes[Math.ceil(0.9 * magnitudes.length) - 1] ?? 0;
+  state.effectome = { origin: result.origin, edges: result.effectome, weights, limit };
+  ui.effectomeFit.textContent = ui.model.textContent;
+  ui.effectomeNegative.textContent = formatWeight(-limit);
+  ui.effectomePositive.textContent = formatWeight(limit);
+  drawEffectome();
+}
+
+function formatWeight(weight) {
+  return weight === 0 ? "0" : `${weight < 0 ? "−" : "+"}${Math.abs(weight).toPrecision(3)}`;
+}
+
+function describeEffectomeCell() {
+  if (!state.matrixCell) {
+    ui.effectomeCell.textContent = state.effectome.edges.length
+      ? "Cell details appear here." : "This fit has no cross-neuron links.";
+    return;
+  }
+  const [row, column] = state.matrixCell;
+  const neurons = state.worm.neurons;
+  const label = ({ id, name, raw_name }) => [name || raw_name, `ROI ${id}`].filter(Boolean).join(" · ");
+  const weight = state.effectome.weights.get(row * neurons.length + column);
+  const connection = `${label(neurons[row])} → ${label(neurons[column])}`;
+  let detail = "Outside fitted support";
+  if (row === column) {
+    detail = "Self-history is fitted separately";
+  } else if (weight !== undefined) {
+    detail = `Fitted weight ${formatWeight(weight)}`;
+    if (state.off.has(neurons[row].id)) detail += " · 0 in this intervention";
+  }
+  ui.effectomeCell.textContent = `${connection} · ${detail}`;
+}
+
+function drawEffectome() {
+  const fit = state.effectome;
+  ui.effectomeFit.hidden = ui.effectomeLegend.hidden = !fit;
+  ui.effectomeEmphasis.hidden = !fit || state.matrixEmphasis === null;
+  ui.effectomeZoom.disabled = !fit;
+  ui.effectomeReset.disabled = !fit || ui.effectomeZoom.value === "1";
+  state.matrixGeometry = null;
+  const canvas = ui.effectomeCanvas;
+  const size = canvas.getBoundingClientRect().width;
+  if (!size) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2048 / size);
+  const pixels = Math.round(size * ratio);
+  if (canvas.width !== pixels || canvas.height !== pixels) canvas.width = canvas.height = pixels;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+  if (!fit) return;
+
+  const { neurons } = state.worm;
+  const n = neurons.length;
+  const left = 56, top = 50, side = size - 67;
+  if (side <= 0) return;
+  const cell = side / n;
+  state.matrixGeometry = { left, top, cell };
+  const off = neurons.map((neuron) => state.off.has(neuron.id));
+  ctx.fillStyle = "#f4f7f5";
+  ctx.fillRect(left, top, side, side);
+  for (let i = 0; i < n; i += 1) {
+    const y = top + i * cell;
+    if (off[i]) {
+      ctx.fillStyle = "#e3e8e5";
+      ctx.fillRect(left, y, side, cell);
+      ctx.fillStyle = "#697970";
+      ctx.fillRect(left - 4, y, 3, cell);
+    }
+    ctx.fillStyle = "#dbe5df";
+    ctx.fillRect(left + i * cell, y, cell, cell);
+  }
+  for (const [row, column, weight] of fit.edges) {
+    const color = off[row] ? "90, 105, 96" : weight < 0 ? "49, 90, 143" : "166, 69, 39";
+    const opacity = fit.limit ? Math.sqrt(Math.min(1, Math.abs(weight) / fit.limit)) : 0;
+    ctx.fillStyle = `rgba(${color}, ${off[row] ? 0.6 : opacity})`;
+    ctx.fillRect(left + column * cell, top + row * cell, cell, cell);
+  }
+  ctx.strokeStyle = "#bdcdc4";
+  ctx.strokeRect(left, top, side, side);
+  if (state.matrixEmphasis !== null) {
+    ctx.strokeStyle = "#315a8f";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(left, top + state.matrixEmphasis * cell, side, cell);
+  }
+
+  ctx.fillStyle = "#516560";
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("Target ROI", left + side / 2, 17);
+  ctx.save();
+  ctx.translate(13, top + side / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Source ROI", 0, 0);
+  ctx.restore();
+  const tickCount = Math.max(2, Math.floor(side / 44));
+  const step = Math.max(1, Math.ceil(n / tickCount));
+  ctx.font = "10px system-ui, sans-serif";
+  for (let i = 0; i < n; i += step) {
+    ctx.textAlign = "center";
+    ctx.fillText(neurons[i].id, left + (i + 0.5) * cell, top - 10);
+    ctx.textAlign = "right";
+    ctx.fillText(neurons[i].id, left - 8, top + (i + 0.5) * cell + 3);
+  }
+  if (state.matrixCell) {
+    const [row, column] = state.matrixCell;
+    ctx.strokeStyle = "#182927";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(left + column * cell, top + row * cell, cell, cell);
+  }
+  describeEffectomeCell();
+}
+
+function inspectEffectomeCell(row, column) {
+  const n = state.worm.neurons.length;
+  if (row < 0 || row >= n || column < 0 || column >= n) return;
+  if (state.matrixCell?.[0] === row && state.matrixCell[1] === column) return;
+  state.matrixCell = [row, column];
+  drawEffectome();
+}
+
+function inspectEffectomePointer(event) {
+  if (!state.matrixGeometry) return;
+  const { left, top, cell } = state.matrixGeometry;
+  const rect = ui.effectomeCanvas.getBoundingClientRect();
+  inspectEffectomeCell(
+    Math.floor((event.clientY - rect.top - top) / cell),
+    Math.floor((event.clientX - rect.left - left) / cell),
+  );
+}
+
+function revealEffectomeCell() {
+  if (!state.matrixCell || !state.matrixGeometry) return;
+  const [row, column] = state.matrixCell;
+  const { left, top, cell } = state.matrixGeometry;
+  const viewport = ui.effectomeViewport;
+  const reveal = (point, scroll, span) => Math.max(point - span + 12, Math.min(point - 12, scroll));
+  viewport.scrollLeft = reveal(left + (column + 0.5) * cell, viewport.scrollLeft, viewport.clientWidth);
+  viewport.scrollTop = reveal(top + (row + 0.5) * cell, viewport.scrollTop, viewport.clientHeight);
+}
+
+function emphasizeEffectomeSource(roi, label) {
+  const row = state.worm.neurons.findIndex((neuron) => neuron.id === roi);
+  if (row < 0) return;
+  const edge = state.effectome?.edges.find(([source]) => source === row);
+  state.matrixEmphasis = row;
+  state.matrixCell = [row, edge?.[1] ?? 0];
+  ui.effectomeEmphasis.textContent = `${label} outgoing row highlighted for the restoration comparison.`;
+  drawEffectome();
+  revealEffectomeCell();
+  ui.effectomeCanvas.focus({ preventScroll: true });
+  byId("effectome-heading").scrollIntoView();
+}
+
+function setEffectomeZoom(value) {
+  ui.effectomeZoom.value = value;
+  ui.effectomeCanvas.dataset.zoom = value;
+  drawEffectome();
+  if (value === "1") ui.effectomeViewport.scrollTo(0, 0);
+  else revealEffectomeCell();
+}
+
+function zoomCoordinates(x, y, width, height) {
+  const { scale, offsetX, offsetY } = state.zoom[state.trajectoryView];
+  return [
+    width / 2 + (x - width / 2) * scale + offsetX * width,
+    height / 2 + (y - height / 2) * scale + offsetY * height,
+  ];
+}
+
 function plotTwoDimensions(ctx, points, width, height, xMin, xMax, yMin, yMax) {
   const left = 36, right = width - 18, top = 18, bottom = height - 30;
   const scale = Math.min((right - left) / (xMax - xMin || 1), (bottom - top) / (yMax - yMin || 1));
-  const positions = points.map((point) => [
+  const project = (x, y) => zoomCoordinates(x, y, width, height);
+  const positions = points.map((point) => project(
     (left + right) / 2 + (point.code[0] - (xMin + xMax) / 2) * scale,
     (top + bottom) / 2 - (point.code[1] - (yMin + yMax) / 2) * scale,
-  ]);
+  ));
   ctx.strokeStyle = "#bdcdc4";
   ctx.beginPath();
-  ctx.moveTo(left - 7, top - 6);
-  ctx.lineTo(left - 7, bottom + 3);
-  ctx.lineTo(right + 6, bottom + 3);
+  ctx.moveTo(...project(left - 7, top - 6));
+  ctx.lineTo(...project(left - 7, bottom + 3));
+  ctx.lineTo(...project(right + 6, bottom + 3));
   ctx.stroke();
   ctx.font = "11px system-ui, sans-serif";
   ctx.fillStyle = "#516560";
   ctx.textAlign = "center";
-  ctx.fillText("Code 1", width / 2, height - 8);
+  ctx.fillText("Code 1", ...project(width / 2, height - 8));
   ctx.save();
-  ctx.translate(15, height / 2);
+  ctx.translate(...project(15, height / 2));
   ctx.rotate(-Math.PI / 2);
   ctx.fillText("Code 2", 0, 0);
   ctx.restore();
@@ -342,7 +823,7 @@ function plotThreeDimensions(ctx, points, width, height, xMin, xMax, yMin, yMax)
   const scale = Math.min((width - 106) / (2 * halfWidth), (height - 63) / (2 * halfHeight));
   const project = (...coordinates) => {
     const [x, y, depth] = rotate(...coordinates);
-    return [width / 2 + 12 + x * scale, height / 2 - y * scale, depth];
+    return [...zoomCoordinates(width / 2 + 12 + x * scale, height / 2 - y * scale, width, height), depth];
   };
   const first = points[0].seconds, last = points.at(-1).seconds;
   const connector = (from, to) => {
@@ -369,7 +850,7 @@ function plotThreeDimensions(ctx, points, width, height, xMin, xMax, yMin, yMax)
     ctx.fillText(label, x, y + 16);
   }
   // Place the time scale beside the trajectory to keep its labels clear as the view rotates.
-  const railX = width / 2 - halfWidth * scale;
+  const [railX] = zoomCoordinates(width / 2 - halfWidth * scale, 0, width, height);
   const [, topY] = project(0, 0, 0.5);
   const [, bottomY] = project(0, 0, -0.5);
   ctx.beginPath();
@@ -398,10 +879,14 @@ function drawTrajectory() {
   const points = state.worm?.origins;
   const hasData = Boolean(points?.length);
   const threeDimensions = state.trajectoryView === "3d";
+  const { scale } = state.zoom[state.trajectoryView];
   state.plottedPoints = [];
   ui.canvas.classList.toggle("has-data", hasData);
   ui.canvas.classList.toggle("is-3d", threeDimensions);
-  ui.resetView.disabled = !hasData || !threeDimensions;
+  ui.resetView.disabled = !hasData;
+  ui.zoomOut.disabled = !hasData || scale <= minZoom;
+  ui.zoomIn.disabled = !hasData || scale >= maxZoom;
+  ui.zoomLevel.value = `${Math.round(scale * 100)}%`;
   const { width, height } = ui.canvas.getBoundingClientRect();
   const ratio = window.devicePixelRatio || 1;
   ui.canvas.width = Math.round(width * ratio);
@@ -446,11 +931,48 @@ function setTrajectoryView(view) {
   ui.view3d.setAttribute("aria-pressed", threeDimensions);
   ui.view2d.setAttribute("aria-pressed", !threeDimensions);
   ui.trajectoryHint.textContent = threeDimensions
-    ? "Drag or use arrow keys to rotate. Select a point to choose an origin."
-    : "Select a point to choose a forecast origin.";
+    ? `Drag or use arrow keys to rotate. ${zoomHint}`
+    : zoomHint;
   ui.canvas.setAttribute("aria-label", threeDimensions
     ? "Motif trajectory with time as the third axis. The forecast origin is circled."
     : "Two-dimensional trajectory colored by recorded motif. The forecast origin is circled.");
+  drawTrajectory();
+}
+
+function zoomTrajectory(factor, anchor) {
+  if (!state.plottedPoints.length) return;
+  const view = state.trajectoryView;
+  const { scale, offsetX, offsetY } = state.zoom[view];
+  const nextScale = Math.max(minZoom, Math.min(maxZoom, scale * factor));
+  if (nextScale === scale) return;
+  const { width, height } = ui.canvas.getBoundingClientRect();
+  const [selectedX, selectedY] = state.plottedPoints[state.originIndex];
+  const selectionVisible = selectedX >= 0 && selectedX <= width && selectedY >= 0 && selectedY <= height;
+  const [x, y] = anchor ?? (selectionVisible ? [selectedX, selectedY] : [width / 2, height / 2]);
+  const ratio = nextScale / scale;
+  // Keep the point under the zoom anchor in place as the projection scales.
+  state.zoom[view] = {
+    scale: nextScale,
+    offsetX: offsetX * ratio + (x / width - 0.5) * (1 - ratio),
+    offsetY: offsetY * ratio + (y / height - 0.5) * (1 - ratio),
+  };
+  drawTrajectory();
+}
+
+function wheelZoom(event) {
+  if (document.activeElement !== ui.canvas || !state.plottedPoints.length || event.ctrlKey || event.metaKey) return;
+  if (event.deltaY === 0) return;
+  event.preventDefault();
+  const { left, top, height } = ui.canvas.getBoundingClientRect();
+  const units = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? height
+    : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+  zoomTrajectory(Math.exp(-0.002 * event.deltaY * units), [event.clientX - left, event.clientY - top]);
+}
+
+function resetTrajectory() {
+  const view = state.trajectoryView;
+  state.zoom[view] = defaultZoom;
+  if (view === "3d") state.camera = { ...defaultCamera };
   drawTrajectory();
 }
 
@@ -494,6 +1016,7 @@ function pickOrigin(event) {
   let winner = -1;
   let nearest = 16 ** 2;
   for (const [index, [cx, cy]] of state.plottedPoints.entries()) {
+    if (cx < 0 || cy < 0 || cx > rect.width || cy > rect.height) continue;
     const distance = (x - cx) ** 2 + (y - cy) ** 2;
     if (distance < nearest) {
       nearest = distance;
@@ -510,6 +1033,14 @@ async function loadWorm(id) {
   state.wormRequest = controller;
   state.worm = null;
   state.originIndex = 0;
+  state.effectome = null;
+  state.matrixCell = null;
+  ui.dynamicsMotif.replaceChildren(new Option("Choose a motif", ""));
+  ui.dynamicsExploratory.checked = false;
+  resetDynamics();
+  ui.effectomeCell.textContent = "Waiting for a fitted forecast.";
+  setEffectomeZoom("1");
+  state.zoom = { "3d": defaultZoom, "2d": defaultZoom };
   state.off.clear();
   state.groups = [];
   ui.origin.disabled = ui.previous.disabled = ui.next.disabled = ui.linkedOnly.disabled = true;
@@ -526,6 +1057,7 @@ async function loadWorm(id) {
     if (state.wormRequest !== controller) return;
     state.worm = worm;
     state.groups = loadGroups();
+    ui.dynamicsMotif.append(...worm.motifs.map((motif, index) => new Option(motif, index)));
     ui.origin.disabled = ui.search.disabled = ui.linkedOnly.disabled = false;
     ui.origin.max = worm.origins.length - 1;
     renderNeurons();
@@ -537,6 +1069,7 @@ async function loadWorm(id) {
     if (state.wormRequest === controller && !controller.signal.aborted) {
       ui.originLabel.textContent = "Origins unavailable";
       setStatus(error.message, true);
+      ui.effectomeCell.textContent = "Fitted weights unavailable.";
     }
   }
 }
@@ -570,15 +1103,47 @@ ui.apply.addEventListener("click", () => {
   if (group) setOff(group.ids);
 });
 ui.delete.addEventListener("click", deleteGroup);
+ui.dynamicsForm.addEventListener("submit", runDynamics);
+ui.dynamicsMotif.addEventListener("change", resetDynamics);
+ui.dynamicsExploratory.addEventListener("change", resetDynamics);
+ui.dynamicsLead.addEventListener("input", () => selectDynamicsLead(Number(ui.dynamicsLead.value)));
+ui.dynamicsCanvas.addEventListener("click", pickDynamicsLead);
+ui.effectomeZoom.addEventListener("change", () => setEffectomeZoom(ui.effectomeZoom.value));
+ui.effectomeReset.addEventListener("click", () => setEffectomeZoom("1"));
+ui.effectomeCanvas.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "touch") inspectEffectomePointer(event);
+});
+ui.effectomeCanvas.addEventListener("click", inspectEffectomePointer);
+ui.effectomeCanvas.addEventListener("keydown", (event) => {
+  if (!state.matrixGeometry) return;
+  const direction = {
+    ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
+  }[event.key];
+  if (!direction) return;
+  event.preventDefault();
+  const [row, column] = state.matrixCell ?? [0, 0];
+  const clamp = (index) => Math.max(0, Math.min(state.worm.neurons.length - 1, index));
+  inspectEffectomeCell(clamp(row + direction[0]), clamp(column + direction[1]));
+  revealEffectomeCell();
+});
 ui.view3d.addEventListener("click", () => setTrajectoryView("3d"));
 ui.view2d.addEventListener("click", () => setTrajectoryView("2d"));
-ui.resetView.addEventListener("click", () => rotateTrajectory(defaultCamera.yaw, defaultCamera.pitch));
+ui.zoomOut.addEventListener("click", () => zoomTrajectory(1 / zoomStep));
+ui.zoomIn.addEventListener("click", () => zoomTrajectory(zoomStep));
+ui.resetView.addEventListener("click", resetTrajectory);
 ui.canvas.addEventListener("pointerdown", startRotation);
 ui.canvas.addEventListener("pointermove", moveRotation);
 ui.canvas.addEventListener("lostpointercapture", stopRotation);
 ui.canvas.addEventListener("click", pickOrigin);
+ui.canvas.addEventListener("wheel", wheelZoom, { passive: false });
 ui.canvas.addEventListener("keydown", (event) => {
-  if (state.trajectoryView !== "3d" || !state.worm) return;
+  if (!state.worm || event.ctrlKey || event.metaKey) return;
+  if (["+", "=", "-"].includes(event.key)) {
+    event.preventDefault();
+    zoomTrajectory(event.key === "-" ? 1 / zoomStep : zoomStep);
+    return;
+  }
+  if (state.trajectoryView !== "3d") return;
   const direction = {
     ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
   }[event.key];
@@ -586,7 +1151,14 @@ ui.canvas.addEventListener("keydown", (event) => {
   event.preventDefault();
   rotateTrajectory(state.camera.yaw + direction[0] * 0.12, state.camera.pitch + direction[1] * 0.12);
 });
-if ("ResizeObserver" in window) new ResizeObserver(drawTrajectory).observe(ui.canvas);
-else window.addEventListener("resize", drawTrajectory);
+if ("ResizeObserver" in window) {
+  new ResizeObserver(drawTrajectory).observe(ui.canvas);
+  new ResizeObserver(drawEffectome).observe(ui.effectomeViewport);
+  new ResizeObserver(drawDynamicsTimeline).observe(ui.dynamicsCanvas);
+} else {
+  window.addEventListener("resize", drawTrajectory);
+  window.addEventListener("resize", drawEffectome);
+  window.addEventListener("resize", drawDynamicsTimeline);
+}
 
 initialize();
