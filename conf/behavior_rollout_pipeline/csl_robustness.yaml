@@ -1,0 +1,15 @@
+# Replays completed support studies with only the connectivity mask varied.
+native_frequency: 0.25
+relaxed_frequency: 0.125
+pcmci_alpha: 0.05
+profiles:
+  smoke:
+    source_profile: smoke
+    discovery_windows: 9
+    effect_origins: 24
+    shuffles: 2
+  retrospective:
+    source_profile: confirmation
+    discovery_windows: null
+    effect_origins: null
+    shuffles: 3

@@ -67,6 +67,53 @@ The figures and browser view are available for smoke and confirmation.
 Smoke uses one process seed and has no inferential decision. A completed
 confirmation reports the paired tests even when their margins are unmet.
 
+## Cross-estimator intervention benchmark
+
+The cross-estimator benchmark reuses the saved synthetic trials, readout,
+and matched intervention origins. It varies the support of a pooled
+mechanism across conventional c-GC and c-GC*, fastC-GC and fastC-GC*, and
+lag-one PCMCI+ with partial correlation. It compares native and
+density-matched supports, relaxed fastC-GC consensus, dense ridge, and
+shuffles that preserve both in-degree and out-degree.
+[Conventional and fast methods](https://arxiv.org/abs/2610.37883) · [PCMCI+](https://proceedings.mlr.press/v124/runge20a.html)
+
+The smoke profile uses a completed support smoke run as input. The
+retrospective profile uses the completed support confirmation panel. Both
+profiles use the conventional CPU environment and the application
+environment with Tigramite.
+
+```sh
+uv sync --python 3.14 --locked --extra notebooks --extra csl
+uv sync --project tools/conventional-cgc --python 3.13.5 --locked
+.venv/bin/python -m synthetic.behavior_rollout_csl --profile smoke --run --workers 3
+.venv/bin/python -m synthetic.behavior_rollout_csl --profile smoke --status
+```
+
+Use `--profile retrospective` to replay the existing 20-seed panel. Supply
+`--source-root` for a support run saved at a different location. Use a fresh
+`--output-root` after changing estimator settings or installing a previously
+unavailable backend. Each backend's availability is recorded in `report.json`.
+
+The default results directory is
+`outputs/effectome-rollout-csl/<profile>/csl-01/`. It contains the frozen
+protocol, seed metrics, and one folder per scenario and seed. Each case
+keeps native support evidence, fitted and simulator trajectories in
+`curves.npz`, and metrics in `case.json`. Effect curves use disconnected
+minus intact behavior. The benchmark reports forecast MAE, intervention
+error by lead, the number of cuts with zero outgoing edges, agreement in
+direction and timing, and how closely one-member restorations match the
+simulator. The retrospective profile reports descriptive paired results
+on the archived seeds.
+
+The first smoke run completed all five estimators in all three scenarios
+with 24 intervention origins each. The native graphs agreed exactly in
+both controls. In the driver-switch scenario the only difference was one
+link in conventional c-GC*. Relaxed fastC-GC returned the same support
+as native fastC-GC in each case. The smoke results describe near-identical
+learned graphs. The active-cut errors use the archived oracle-active
+definition based on the terminal window.
+[Smoke report](../outputs/effectome-rollout-csl/smoke/csl-01/report.json)
+
 The 11 previous notebooks and their development guide are under
 [archive/](archive/README.md). Their original case outputs and evidence
 bundles use their historical paths. The three active notebooks can be
