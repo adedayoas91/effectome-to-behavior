@@ -1,8 +1,9 @@
 # Synthetic rollout validation
 
-Run the three notebooks in order before opening the C. elegans notebooks.
-They use the current support ablation with the tuned pooled/local selector
-frozen. [Benchmark design and frozen criteria](../docs/effectome_rollout_support.md)
+The three notebooks at this level generate and validate the source support
+run with the tuned pooled/local selector frozen. For the five-estimator
+replay, use the numbered notebooks in [csl_robustness](#cross-estimator-intervention-benchmark).
+[Original benchmark design and frozen criteria](../docs/effectome_rollout_support.md)
 
 ## Faster-machine setup
 
@@ -85,14 +86,38 @@ environment with Tigramite.
 ```sh
 uv sync --python 3.14 --locked --extra notebooks --extra csl
 uv sync --project tools/conventional-cgc --python 3.13.5 --locked
-.venv/bin/python -m synthetic.behavior_rollout_csl --profile smoke --run --workers 3
-.venv/bin/python -m synthetic.behavior_rollout_csl --profile smoke --status
 ```
 
-Use `--profile retrospective` to replay the existing 20-seed panel. Supply
-`--source-root` for a support run saved at a different location. Use a fresh
-`--output-root` after changing estimator settings or installing a previously
-unavailable backend. Each backend's availability is recorded in `report.json`.
+Run the new notebooks in order with the application Python 3.14 kernel.
+They default to the 20-seed retrospective profile and run ID `csl-01`.
+
+| Notebook | Result |
+|---|---|
+| [00 · Preflight](csl_robustness/00_preflight.ipynb) | Checks installed backends, source paths, and how many source cases are ready |
+| [01 · Run the comparison](csl_robustness/01_run_cross_estimator.ipynb) | Runs or resumes all 60 cases and logs progress |
+| [02 · Compare effects](csl_robustness/02_compare_effects.ipynb) | Checks saved case identities, summarizes directed edge overlap and effect agreement, and plots paired intervention curves against the simulator |
+
+Notebook 01 reuses completed source cases under
+`outputs/effectome-rollout-support/confirmation/support-01/`. Copy that
+directory to the faster machine or set `SOURCE_ROOT` in notebooks 00 and 01
+to the completed source directory. If the source needs to be generated,
+install the encoder with
+`uv sync --project tools/behavior-encoder --python 3.12 --locked` and leave
+`BUILD_MISSING_SOURCE = True` in notebook 01. The notebook then creates
+the prerequisite cases before starting the cross-estimator comparison.
+Set the same `PROFILE` and `RUN_ID` in the three notebooks. Use
+`PROFILE = "smoke"` for the one-seed profile and a fresh run ID after
+changing estimator settings or repairing an unavailable backend.
+
+The equivalent CLI for a machine with completed source cases is
+
+```sh
+.venv/bin/python -m synthetic.behavior_rollout_csl --profile retrospective --run --workers 3
+.venv/bin/python -m synthetic.behavior_rollout_csl --profile retrospective --status
+```
+
+Supply `--source-root` for a support run saved at a different location.
+Each backend's availability is recorded in `report.json`.
 
 The default results directory is
 `outputs/effectome-rollout-csl/<profile>/csl-01/`. It contains the frozen
@@ -118,3 +143,5 @@ The 11 previous notebooks and their development guide are under
 [archive/](archive/README.md). Their original case outputs and evidence
 bundles use their historical paths. The three active notebooks can be
 regenerated with `.venv/bin/python -m synthetic._build_support_notebooks`.
+Regenerate the cross-estimator notebooks with
+`.venv/bin/python -m synthetic._build_csl_rollout_notebooks`.

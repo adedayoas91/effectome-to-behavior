@@ -33,6 +33,28 @@ def test_active_synthetic_notebooks_are_ordered_and_confirmation_is_enabled():
     assert "validate_and_visualize(RUN_ROOT)" in codes[2]
 
 
+def test_cross_estimator_notebooks_share_the_retrospective_run():
+    directory = Path(__file__).resolve().parents[1] / "synthetic" / "csl_robustness"
+    paths = sorted(directory.glob("*.ipynb"))
+    assert [path.name for path in paths] == [
+        "00_preflight.ipynb", "01_run_cross_estimator.ipynb", "02_compare_effects.ipynb",
+    ]
+    codes = []
+    for path in paths:
+        notebook = json.loads(path.read_text())
+        code = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+        sources = "\n".join("".join(cell["source"]) for cell in code)
+        ast.parse(sources)
+        assert 'PROFILE = "retrospective"' in sources
+        assert 'RUN_ID = "csl-01"' in sources
+        codes.append(sources)
+    assert "preflight_csl_notebook(EXPERIMENT)" in codes[0]
+    assert "RUN = True" in codes[1] and "BUILD_MISSING_SOURCE = True" in codes[1]
+    assert "run_csl_notebook(EXPERIMENT" in codes[1]
+    assert 'review_csl_run(EXPERIMENT.run_root)' in codes[2]
+    assert "plot_csl_case(case_path" in codes[2]
+
+
 def test_validation_requires_a_complete_matched_run(tmp_path):
     protocol = {
         "profile": "smoke",
