@@ -34,7 +34,7 @@ def test_v2a_recordings_have_canonical_entrypoint_and_each_stage_points_to_it():
     for path, call in zip(notebook_names, expected_calls, strict=True):
         source = json.loads((root / path).read_text())["cells"]
         code = "\n".join("".join(cell["source"]) for cell in source if cell["cell_type"] == "code")
-        assert 'RUN_ID = "v2a-csl-01"' in code and call in code
+        assert 'RUN_ID = "v2a-csl-02"' in code and call in code
         assert sum(name in code for name in expected_calls) == 1
     for recording in (
         root / "220119_F2_run11",
@@ -82,7 +82,7 @@ def test_numbered_v2a_runs_reopen_saved_fits_for_review(tmp_path, monkeypatch):
         for c in json.loads(path.read_text())["cells"]
         if c["cell_type"] == "code"
     )
-    run_id = "v2a-csl-01"
+    run_id = "v2a-csl-02"
     with pytest.raises(FileNotFoundError, match="preflight"):
         rollout.fit_v2a(repo, run_id)
     inputs = rollout.prepare_v2a(repo, run_id, recording_ids=(recording_id,))
@@ -175,10 +175,10 @@ def test_v2a_native_profile_and_complete_ranges():
     raw.traces[0, 100] = np.nan
     raw.metadata["gap_intervals"] = [(220, 223)]
     raw.metadata["bad_frame_intervals"] = [(325, 326)]
-    raw.metadata["valid_ranges"] = [(45, 600)]
+    raw.metadata["valid_ranges"] = [(45, 150), (150, 600)]
     contiguous = _complete_history_ranges(raw)
-    assert contiguous.metadata["valid_ranges"] == [(45, 100), (101, 220), (223, 325), (326, 600)]
-    assert raw.metadata["valid_ranges"] == [(45, 600)]
+    assert contiguous.metadata["valid_ranges"] == [(45, 100), (101, 150), (150, 220), (223, 325), (326, 600)]
+    assert raw.metadata["valid_ranges"] == [(45, 150), (150, 600)]
     assert contiguous.traces is raw.traces and contiguous.time is raw.time
 
 

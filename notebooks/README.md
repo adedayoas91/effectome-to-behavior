@@ -65,7 +65,7 @@ history. Regenerate the three active notebooks with
    saved graphs and scores, displays matrices at matched held-out origins, and
    exports a report for each recording.
 
-Use the same `RUN_ID` in all three notebooks. The default `v2a-csl-01`
+Use the same `RUN_ID` in all three notebooks. The default `v2a-csl-02`
 includes `220119_F2_run11` and `220127_F4_run2`. Set `SELECTED_RECORDINGS`
 or change the profile in notebook 00. The `v2a_csl` profile uses complete 60-second
 histories. Choose `PROFILE = "development"` in notebook 00 and a separate
@@ -136,13 +136,12 @@ and smoothness are controlled by `--frames`, `--fps`, and `--dpi`. The smoothing
 is visual interpolation only; it does not create additional observations or
 establish continuous-time dynamics.
 
-The first two V2a-RSN suites are bound to `220119_F2_run11` and
-`220127_F4_run2`. Their configs use fluorescence, registered coordinates, tail
-angle resampled to SCAPE frame times, and the union of the supplied emitter and
-receiver cells. This makes the windowed c-GC run tractable and focuses it on the
-annotated RSN roles, but it is a targeted analysis rather than coverage of every
-detected cell. Use a separate `RUN_ID` for a later whole-recording or broader-cell
-sensitivity analysis. Recordings 03 and 04 are present locally but deferred.
+The V2a configs use raw fluorescence and registered coordinates for identified
+ROIs. They reproduce the selection in `ica-denoising` by taking the listed
+emitters followed by the listed receivers and keeping each ID's first occurrence.
+Tail angle is aligned to the original SCAPE clock before the flagged columns are
+removed from both signals. Notebook 00 reports the source, retained, and
+dropped frame counts. Recordings 03 and 04 are present locally but deferred.
 
 The shared windows retain unscaled, identity-preprocessed neural histories.
 The primary evaluator and strict sensitivity notebook fit their scales on the
@@ -150,15 +149,12 @@ owned training partition and apply the frozen transform to held-out histories.
 Per-window standardization is a separate legacy sensitivity profile and is
 rejected by these revised entry points.
 
-The primary notebook contract is 120 seconds of history and a 5.164-second
-target/stride, resolved from each recording's sampling frequency. It yields
-`723/31/31` frames and 94 windows for V2a-01, and `636/27/27` frames and 95
-windows for V2a-02. Adjacent histories still
-share about 96% of their samples and are not independent replicates. Sparse V2a
-bad frames remain on the native clock: c-GC/c-GC* mask only contaminated VAR
-rows, while state/community/manifold transitions reset across their intervals.
-The explicit `500/15/15` profile and strict all-bad-frames-as-boundaries policy
-remain labeled sensitivities.
+The numbered workflow uses 60 seconds of history and a 5.164-second
+target/stride. The historical evaluation profile uses 120-second histories.
+Both resolve durations at the original sampling rate and can yield overlapping
+histories. Stored timestamps and source-frame IDs keep the physical gaps
+visible. Windows and transitions stop at those gaps. The loader also supports
+`mask` and `boundaries` for alternate bad-frame handling.
 
 ### Order for the optional per-recording analyses
 

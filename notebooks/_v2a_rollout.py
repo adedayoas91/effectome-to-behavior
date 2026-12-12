@@ -110,10 +110,14 @@ def prepare_v2a(
         if "continuous" not in recording.behavior:
             raise ValueError(f"{recording_id} is missing the continuous behavior signal.")
         raw_paths[recording_id] = stage_artifact_path(shared, "raw_recording")
+        source_frames = recording.metadata.get("source_frame_count", recording.n_timepoints)
         summary.append({
             "Recording": recording_id,
             "Profile": profile,
             "ROIs": recording.n_neurons,
+            "Source frames": source_frames,
+            "Retained frames": recording.n_timepoints,
+            "Dropped bad frames": source_frames - recording.n_timepoints,
             "Sampling (Hz)": recording.fps,
             "Requested history (s)": settings.windows.history_seconds,
             "Requested target (s)": settings.windows.target_seconds,

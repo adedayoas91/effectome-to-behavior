@@ -1346,18 +1346,17 @@ def _complete_history_ranges(recording: NeuralRecording) -> NeuralRecording:
     valid = np.isfinite(recording.traces).all(axis=0)
     if recording.neural_validity is not None:
         valid &= np.asarray(recording.neural_validity, dtype=bool).all(axis=0)
-    if ranges := recording.metadata.get("valid_ranges"):
-        declared = np.zeros_like(valid)
-        for start, stop in ranges:
-            declared[start:stop] = True
-        valid &= declared
     for key in ("gap_intervals", "bad_frame_intervals"):
         for start, stop in recording.metadata.get(key) or ():
             valid[start:stop] = False
-    boundaries = np.flatnonzero(np.diff(np.r_[False, valid, False]))
-    if not boundaries.size:
+    declared = recording.metadata.get("valid_ranges") or [(0, recording.n_timepoints)]
+    ranges: list[tuple[int, int]] = []
+    for start, stop in declared:
+        # Compact recordings can have adjacent ranges separated on the native clock.
+        boundaries = np.flatnonzero(np.diff(np.r_[False, valid[start:stop], False])) + start
+        ranges.extend((int(left), int(right)) for left, right in boundaries.reshape(-1, 2))
+    if not ranges:
         raise ValueError("the recording has no complete neural samples")
-    ranges = [tuple(map(int, interval)) for interval in boundaries.reshape(-1, 2)]
     return replace(recording, metadata={**recording.metadata, "valid_ranges": ranges})
 
 

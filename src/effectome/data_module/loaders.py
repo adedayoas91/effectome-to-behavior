@@ -85,6 +85,7 @@ def _build_recording(
     metadata: dict,
     identity: RecordingIdentity,
     neuron_ids: np.ndarray | None = None,
+    source_indices: np.ndarray | None = None,
 ) -> NeuralRecording:
     if neuron_ids is None:
         neuron_ids = np.arange(traces.shape[0])
@@ -97,6 +98,7 @@ def _build_recording(
         fps=float(fps),
         metadata=metadata,
         identity=identity,
+        source_indices=source_indices,
     )
 
 
@@ -153,19 +155,20 @@ def _resolve_bad_frame_policy(
     bad_frame_intervals: list[tuple[int, int]],
     fps: float,
 ) -> tuple[str, float | None, list[tuple[int, int]]]:
-    """Resolve bad frames into hard boundaries without compressing recording time.
+    """Resolve which flagged runs should interrupt the original recording.
 
     ``mask`` preserves short invalid runs on the native clock so lagged estimators can
     discard only affected design rows. Runs longer than ``max_masked_gap_seconds``
     remain hard boundaries. ``boundaries`` retains the stricter legacy sensitivity in
-    which every invalid run splits the recording.
+    which every invalid run splits the recording. ``drop`` removes flagged
+    columns while keeping their locations as discontinuities.
     """
 
     policy = str(cfg.get("bad_frame_policy", "mask")).lower()
-    if policy == "boundaries":
+    if policy in {"boundaries", "drop"}:
         return policy, None, list(bad_frame_intervals)
     if policy != "mask":
-        raise ValueError("bad_frame_policy must be 'mask' or 'boundaries'")
+        raise ValueError("bad_frame_policy must be 'mask', 'boundaries', or 'drop'")
     max_masked_gap_seconds = float(cfg.get("max_masked_gap_seconds", 1.0))
     if not np.isfinite(max_masked_gap_seconds) or max_masked_gap_seconds < 0:
         raise ValueError("max_masked_gap_seconds must be finite and non-negative")
@@ -210,15 +213,8 @@ def _select_v2a_cells(
             selected = np.asarray(emitter_cells, dtype=np.int64)
         elif key in {"receiver", "receivers"}:
             selected = np.asarray(receiver_cells, dtype=np.int64)
-        elif key in {"emitter_receiver", "emitters_receivers", "union", "combined"}:
-            selected = np.unique(
-                np.concatenate(
-                    [
-                        np.asarray(emitter_cells, dtype=np.int64),
-                        np.asarray(receiver_cells, dtype=np.int64),
-                    ]
-                )
-            )
+        elif key in {"identified", "emitter_receiver", "emitters_receivers", "union", "combined"}:
+            selected = np.concatenate((emitter_cells, receiver_cells))
         else:
             raise ValueError(f"unsupported v2a cell_subset {subset!r}")
     if selected.ndim != 1:
@@ -227,7 +223,41 @@ def _select_v2a_cells(
         raise ValueError("selected cell subset is empty")
     if selected.min() < 0 or selected.max() >= n_cells:
         raise ValueError(f"selected cell subset must lie within [0, {n_cells})")
+    if isinstance(subset, str) and subset.lower() == "identified":
+        return np.fromiter(dict.fromkeys(selected), dtype=np.int64)
     return np.unique(selected.astype(np.int64, copy=False))
+
+
+def _project_ranges(
+    source_indices: np.ndarray, ranges: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Translate half-open source frame intervals onto the retained sample axis."""
+    return [
+        (int(start), int(stop))
+        for start, stop in np.searchsorted(source_indices, np.asarray(ranges, dtype=int).reshape(-1, 2))
+        if start < stop
+    ]
+
+
+def _dropped_frame_ranges(
+    source_indices: np.ndarray,
+    n_frames: int,
+    ranges: list[tuple[int, int]],
+    gaps: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Keep contiguous native spans separate when flagged columns are removed."""
+    projected = []
+    for start, stop in ranges or [(0, n_frames)]:
+        valid = np.ones(stop - start, dtype=bool)
+        for gap_start, gap_stop in gaps:
+            left, right = max(gap_start, start), min(gap_stop, stop)
+            if left < right:
+                valid[left - start : right - start] = False
+        limits = np.flatnonzero(np.diff(np.r_[False, valid, False])) + start
+        projected.extend(_project_ranges(source_indices, [tuple(pair) for pair in limits.reshape(-1, 2)]))
+    if not projected:
+        raise ValueError("no valid V2a samples remain after dropping flagged frames")
+    return projected
 
 
 def _matlab_reference_target(handle, node):
@@ -427,7 +457,7 @@ def load_v2a_rsns(cfg: dict) -> NeuralRecording:
     coords = coords[selected]
 
     bad_frame_indexing = str(cfg.get("bad_frame_indexing", "zero_based")).lower()
-    raw_bad_frames = [int(idx) for idx in analysis_info.get("bad_frames", [])]
+    raw_bad_frames = [int(idx) for idx in (analysis_info.get("bad_frames") or [])]
     if bad_frame_indexing == "one_based":
         raw_bad_frames = [idx - 1 for idx in raw_bad_frames]
     elif bad_frame_indexing != "zero_based":
@@ -478,6 +508,28 @@ def load_v2a_rsns(cfg: dict) -> NeuralRecording:
     if raw_coords_path is not None:
         metadata["raw_coords_path"] = str(raw_coords_path)
 
+    source_indices = None
+    if bad_frame_policy == "drop":
+        if set(raw_bad_frames) != set(bad_frames):
+            raise ValueError(f"{info_path} has bad frame indices outside [0, {n_frames})")
+        kept = np.ones(n_frames, dtype=bool)
+        kept[bad_frames] = False
+        source_indices = np.flatnonzero(kept)
+        metadata.update(
+            source_frame_count=n_frames,
+            source_bad_frame_intervals=bad_frame_intervals,
+            source_gap_intervals=gap_intervals,
+            bad_frame_intervals=[],
+            hard_bad_frame_intervals=[],
+            gap_intervals=_project_ranges(source_indices, gap_intervals),
+            valid_ranges=_dropped_frame_ranges(
+                source_indices, n_frames, metadata["valid_ranges"], gap_intervals,
+            ),
+        )
+        traces = traces[:, kept]
+        time = time[kept]
+        behavior = {name: values[kept] for name, values in behavior.items()}
+
     rec = _build_recording(
         traces=traces,
         time=time,
@@ -487,6 +539,7 @@ def load_v2a_rsns(cfg: dict) -> NeuralRecording:
         metadata=metadata,
         identity=_identity_from_cfg(cfg, dataset="v2a_rsns", path=base),
         neuron_ids=selected,
+        source_indices=source_indices,
     )
     rec.validate()
     logger.info("Loaded V2a-RSN recording: %d neurons x %d timepoints", rec.n_neurons, rec.n_timepoints)

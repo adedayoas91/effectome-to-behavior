@@ -7,9 +7,10 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import pytest
 from omegaconf import OmegaConf
 
-from effectome.data_module import get_loader
+from effectome.data_module import WindowConfig, get_loader, make_windows
 
 
 def _write_char_dataset(handle: h5py.File, path: str, text: str) -> h5py.Dataset:
@@ -207,6 +208,60 @@ def test_v2a_rsns_loader_masks_sparse_bad_frames_without_compressing_time(tmp_pa
     assert rec.metadata["hard_bad_frame_intervals"] == [(10, 20)]
     assert rec.metadata["gap_intervals"] == [(10, 20)]
     assert rec.metadata["bad_frame_policy"] == "mask"
+
+
+def test_v2a_identified_selection_drops_bad_frames_and_preserves_alignment(tmp_path):
+    traces = np.arange(72, dtype=np.float32).reshape(6, 12)
+    coords = np.arange(18, dtype=np.float32).reshape(6, 3)
+    np.save(tmp_path / "traces.npy", traces)
+    np.save(tmp_path / "coords.npy", coords)
+    np.save(tmp_path / "tail.npy", np.arange(24, dtype=np.float32))
+    np.save(tmp_path / "emitter_cells.npy", [4, 1])
+    np.save(tmp_path / "receiver_cells.npy", [3, 5, 1])
+    info_path = tmp_path / "analysis_info.json"
+    info = {"frameRateBeh": 4.0, "frameRateSCAPE": 2.0, "bad_frames": [3, 8]}
+    info_path.write_text(json.dumps(info))
+    cfg = {
+        "path": str(tmp_path),
+        "cell_subset": "identified",
+        "bad_frame_policy": "drop",
+        "files": {
+            "analysis_info": "analysis_info.json",
+            "traces": "traces.npy",
+            "coords": "coords.npy",
+            "tail_angle": "tail.npy",
+            "emitter_cells": "emitter_cells.npy",
+            "receiver_cells": "receiver_cells.npy",
+        },
+    }
+
+    recording = get_loader("v2a_rsns")(cfg)
+    ids = [4, 1, 3, 5]
+    source = np.array([0, 1, 2, 4, 5, 6, 7, 9, 10, 11])
+    np.testing.assert_array_equal(recording.neuron_ids, ids)
+    np.testing.assert_array_equal(recording.coords, coords[ids])
+    np.testing.assert_array_equal(recording.traces, traces[np.ix_(ids, source)])
+    np.testing.assert_array_equal(recording.source_indices, source)
+    np.testing.assert_array_equal(recording.time, source / 2)
+    np.testing.assert_array_equal(recording.behavior["continuous"], source * 2)
+    assert recording.metadata["bad_frame_intervals"] == []
+    assert recording.metadata["source_bad_frame_intervals"] == [(3, 4), (8, 9)]
+    assert recording.metadata["valid_ranges"] == [(0, 3), (3, 7), (7, 10)]
+    windows = make_windows(
+        recording, WindowConfig(mode="temporal", history_length=3, target_length=1, stride=1),
+    )
+    assert [anchor.original_source_indices for anchor in windows.anchors] == [
+        (0, 3), (4, 7), (5, 8), (9, 12),
+    ]
+    assert [anchor.gap_before for anchor in windows.anchors] == [False, True, False, True]
+
+    restricted = get_loader("v2a_rsns")({**cfg, "valid_ranges": [(1, 12)], "gap_intervals": [(5, 6)]})
+    assert restricted.metadata["valid_ranges"] == [(1, 3), (3, 4), (5, 7), (7, 10)]
+    assert restricted.metadata["gap_intervals"] == [(4, 5)]
+
+    info_path.write_text(json.dumps({**info, "bad_frames": [12]}))
+    with pytest.raises(ValueError, match="bad frame indices outside"):
+        get_loader("v2a_rsns")(cfg)
 
 
 def test_bundle_net_c_elegans_loader_builds_motif_and_canonical_names(tmp_path):

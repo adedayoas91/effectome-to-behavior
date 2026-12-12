@@ -304,8 +304,9 @@ def _crosses_interval(intervals: list[tuple[int, int]], start: int, stop: int) -
 def _annotate_bad_frame_boundaries(
     anchors: list[TemporalAnchor],
     bad_frame_intervals: list[tuple[int, int]],
+    source_indices: np.ndarray | None = None,
 ) -> list[TemporalAnchor]:
-    if not anchors or not bad_frame_intervals:
+    if not anchors or (not bad_frame_intervals and source_indices is None):
         return anchors
     annotated = list(anchors)
     for idx in range(1, len(annotated)):
@@ -313,7 +314,11 @@ def _annotate_bad_frame_boundaries(
         current = annotated[idx]
         interval_start = previous.anchor_sample + 1
         interval_stop = current.anchor_sample + 1
-        if _crosses_interval(bad_frame_intervals, interval_start, interval_stop):
+        source_gap = source_indices is not None and (
+            source_indices[current.anchor_sample] - source_indices[previous.anchor_sample]
+            != interval_stop - interval_start
+        )
+        if source_gap or _crosses_interval(bad_frame_intervals, interval_start, interval_stop):
             annotated[idx - 1] = replace(previous, bad_frame_after=True)
             annotated[idx] = replace(current, bad_frame_before=True)
     return annotated
@@ -384,6 +389,11 @@ def _build_anchor(
         and owning_range[1] < recording.n_timepoints
         and context_stop == owning_range[1]
     )
+    sources = recording.source_indices
+    source_range = (
+        (context_start, context_stop)
+        if sources is None else (int(sources[context_start]), int(sources[context_stop - 1]) + 1)
+    )
     return TemporalAnchor(
         dataset_id=recording.identity.dataset_id,
         recording_id=recording.identity.recording_id,
@@ -399,7 +409,7 @@ def _build_anchor(
         sampling_rate_hz=recording.fps,
         gap_before=gap_before,
         gap_after=gap_after,
-        original_source_indices=(context_start, context_stop),
+        original_source_indices=source_range,
     )
 
 
@@ -452,7 +462,7 @@ def _make_temporal_windows(recording: NeuralRecording, cfg: WindowConfig) -> Win
             "no temporal windows found; check history/stride settings or valid_ranges/gap_intervals"
         )
 
-    anchors = _annotate_bad_frame_boundaries(anchors, bad_frame_intervals)
+    anchors = _annotate_bad_frame_boundaries(anchors, bad_frame_intervals, recording.source_indices)
 
     behavior_per_window: dict[str, np.ndarray] = {}
     selected_behavior_samples: dict[str, list[int]] = {}
@@ -619,6 +629,8 @@ def _make_legacy_windows(recording: NeuralRecording, cfg: WindowConfig) -> Windo
         )
         for w in windows
     ]
+    if recording.source_indices is not None:
+        anchors = _annotate_bad_frame_boundaries(anchors, [], recording.source_indices)
 
     logger.info(
         "Built %d windows (mode=%s, L=%d, S=%d)",

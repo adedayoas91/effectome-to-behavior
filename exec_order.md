@@ -94,12 +94,15 @@ can use that run directly.
    after changing those settings.
 
 Use the same fresh `RUN_ID` in all three notebooks, for example
-`"v2a-csl-01"`. Notebook 00 selects both recordings by default
+`"v2a-csl-02"`. Notebook 00 selects both recordings by default
 (`220119_F2_run11` and `220127_F4_run2`). Set `SELECTED_RECORDINGS` in 00
-to run a subset. The default `v2a_csl` profile uses
-complete 60-second histories with acquisition gaps and invalid frames
-preserved. Choose `PROFILE = "development"` with a separate run ID for the
-historical eight-estimator comparison.
+to run a subset. The input loader matches the ICA selection: it keeps
+identified emitters followed by receivers, deduplicates ROI IDs in that
+order, and drops flagged frames from fluorescence and aligned tail angle.
+The default `v2a_csl` profile uses complete 60-second histories within
+contiguous stretches of the original recording. Choose
+`PROFILE = "development"` with a separate run ID for the historical
+eight-estimator comparison.
 
 Run setup is stored under `outputs/v2a-rsns/<RUN_ID>/setup/`. Per-recording
 fits and comparison figures are under

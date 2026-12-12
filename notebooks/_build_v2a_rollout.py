@@ -7,7 +7,7 @@ from pathlib import Path
 from notebooks._build_notebooks import code_cell, markdown_cell, write_notebook
 
 ROOT = Path(__file__).resolve().parent / "v2a_rsns"
-RUN_SETTINGS = 'RUN_ID = "v2a-csl-01"\n'
+RUN_SETTINGS = 'RUN_ID = "v2a-csl-02"\n'
 
 
 def write_v2a_rollout(root: Path = ROOT) -> None:
@@ -17,10 +17,11 @@ def write_v2a_rollout(root: Path = ROOT) -> None:
             markdown_cell(
                 "# 00 · V2a-RSN data and timing",
                 "",
-                "Choose the recordings and profile here. The default fits five CSL methods within each",
-                "recording. Complete 60-second neural histories are used for that comparison, with gaps",
-                "and invalid frames excluded. Choose `development` for the historical eight-estimator",
-                "profile. Use a fresh run ID when changing the setup.",
+                "Choose the recordings and profile here. Keep identified emitter and receiver ROIs in",
+                "ICA order and drop flagged frames from fluorescence and aligned tail angle. Original",
+                "timestamps and frame indices keep lagged windows within contiguous recording stretches.",
+                "The default comparison uses complete 60-second histories. Choose `development`",
+                "for the historical eight-estimator profile. Use a fresh run ID when changing the setup.",
             ),
             code_cell(
                 '''from IPython.display import display
