@@ -36,7 +36,7 @@ print("Notebook kernel", sys.executable)
 """
 
 RUN_SETTINGS = """\
-RUN_ID = "motif-rollout-01"
+RUN_ID = "motif-csl-01"
 OUTPUT_ROOT = REPO / "outputs" / "celegans-rollout" / RUN_ID
 print("Run directory", OUTPUT_ROOT)
 """
@@ -69,7 +69,7 @@ def main() -> None:
                 "# 00 · Data and timing",
                 "",
                 "Start here. Check the pinned BunDLe-Net NoStim files and freeze the worm list,",
-                "chronological splits, and forecast timing for this run.",
+                "chronological splits, forecast timing, and five CSL estimator configurations.",
                 "",
                 "Select the project Python 3.14 `.venv` kernel. The default processes all five",
                 "worms separately. Use `WORM_INDICES = (0,)` for a quick pilot.",
@@ -120,12 +120,14 @@ print("Saved", OUTPUT_ROOT / "preflight.json")
                 "# 01 · Fit and forecast",
                 "",
                 "Use the run prepared by [00 · Data and timing](00_data_and_timing.ipynb).",
-                "The early block fits the motif probability readout. The next block selects",
-                "fastC-GC support and fits the pooled dynamics. Forecasts use frozen support and",
-                "trailing local refits in the held-out block.",
+                "Fit a shared motif readout per worm, then fit conventional c-GC,",
+                "conventional c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ independently",
+                "on the same training windows. Each method supplies its own support for the",
+                "signed mechanism. Save pooled and trailing local forecasts at the same origins.",
                 "",
                 "The selector switches between paired pooled and local forecasts using past",
-                "forecasts whose targets have already been observed. Each worm keeps its own fit.",
+                "forecasts whose targets have already been observed. The result table shows",
+                "which fits finished and the reason for any unavailable method.",
             ),
             code_cell(BOOTSTRAP),
             code_cell(RUN_SETTINGS),
@@ -149,8 +151,8 @@ display(pd.DataFrame(run_forecasts(REPO, OUTPUT_ROOT)))
                 "# 02 · Score forecasts and inspect disconnections",
                 "",
                 "Use the same run ID as [01 · Fit and forecast](01_fit_and_forecast.ipynb).",
-                "Compare held-out multiclass Brier scores for the selector, pooled and local",
-                "fits, decoded persistence, and training prevalence. Lower scores are better.",
+                "Compare held-out multiclass Brier scores for each estimator's selected, pooled, and local",
+                "forecasts against decoded persistence and training prevalence. Lower scores are better.",
                 "",
                 "Leave `DISCONNECT_ROIS` empty for forecast evaluation. To inspect a paired",
                 "model-based disconnection, provide a tuple of original recording-local ROI IDs.",
@@ -173,15 +175,19 @@ import pandas as pd
 from effectome.workflows.celegans_rollout import summarize
 
 evaluations = summarize(REPO, OUTPUT_ROOT, disconnect_rois=DISCONNECT_ROIS)
-brier = pd.DataFrame(
-    {entry["recording_id"]: entry["brier"] for entry in evaluations}
-).T
-display(brier.rename_axis("Recording"))
-axes = brier.plot.bar(figsize=(10, 4), rot=15)
-axes.set(xlabel="Recording", ylabel="Held-out Brier score (lower is better)")
-axes.legend(title="Forecast", bbox_to_anchor=(1.02, 1), loc="upper left")
-plt.tight_layout()
-plt.show()
+scored = [entry for entry in evaluations if "brier" in entry]
+if scored:
+    brier = pd.DataFrame([
+        {"Recording": entry["recording_id"], "Estimator": entry["method"], **entry["brier"]}
+        for entry in scored
+    ]).set_index(["Recording", "Estimator"])
+    display(brier)
+    for recording, scores in brier.groupby(level="Recording", sort=False):
+        axes = scores.droplevel("Recording").plot.bar(figsize=(10, 4), rot=15)
+        axes.set(title=recording, xlabel="Estimator", ylabel="Held-out Brier score (lower is better)")
+        axes.legend(title="Forecast", bbox_to_anchor=(1.02, 1), loc="upper left")
+        plt.tight_layout()
+        plt.show()
 print("Saved", OUTPUT_ROOT / "summary.json")
 for evaluation in evaluations:
     display({key: value for key, value in evaluation.items() if key != "brier"})

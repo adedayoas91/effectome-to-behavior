@@ -37,6 +37,7 @@ from notebooks._shared import (
 NOTEBOOKS = Path(__file__).resolve().parents[1] / "notebooks"
 V2A_REFERENCE = NOTEBOOKS / "v2a_rsns" / "220119_F2_run11"
 WORM_ROLLOUT = NOTEBOOKS / "c_elegans"
+V2A_ROLLOUT = NOTEBOOKS / "v2a_rsns"
 LEGACY_WORM_SPEC = DatasetSpec(
     slug="c_elegans",
     label="C. elegans",
@@ -118,19 +119,24 @@ def test_worm_rollout_has_three_ordered_notebooks_using_one_run():
         cells = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]
         assert all(cell["execution_count"] is None and cell["outputs"] == [] for cell in cells)
         code = "\n".join("".join(cell["source"]) for cell in cells)
-        assert 'RUN_ID = "motif-rollout-01"' in code
+        assert 'RUN_ID = "motif-csl-01"' in code
         assert 'OUTPUT_ROOT = REPO / "outputs" / "celegans-rollout" / RUN_ID' in code
         assert expected_workflow[path.name] in code
         assert "from effectome.workflows.celegans_rollout import" in code
     assert "WORM_INDICES = (0, 1, 2, 3, 4)" in paths[0].read_text(encoding="utf-8")
 
 
-def test_legacy_notebooks_bootstrap_repository_imports():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
+def _legacy_executable_notebooks():
+    return (
+        path
+        for path in sorted(NOTEBOOKS.rglob("*.ipynb"))
+        if path.parent not in (WORM_ROLLOUT, V2A_ROLLOUT)
+        and path.relative_to(NOTEBOOKS).parts[-2:] != ("09_cross_method", "shared_transitions.ipynb")
+    )
 
-    for path in sorted(root.rglob("*.ipynb")):
-        if path.parent == WORM_ROLLOUT:
-            continue
+
+def test_legacy_notebooks_bootstrap_repository_imports():
+    for path in _legacy_executable_notebooks():
         payload = json.loads(path.read_text(encoding="utf-8"))
         first_code_cell = next(
             cell for cell in payload["cells"] if cell["cell_type"] == "code"
@@ -143,11 +149,7 @@ def test_legacy_notebooks_bootstrap_repository_imports():
 
 
 def test_legacy_notebooks_explain_live_and_resumed_progress():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
-
-    for path in sorted(root.rglob("*.ipynb")):
-        if path.parent == WORM_ROLLOUT:
-            continue
+    for path in _legacy_executable_notebooks():
         payload = json.loads(path.read_text(encoding="utf-8"))
         markdown = "\n".join(
             "".join(cell["source"])
@@ -159,11 +161,7 @@ def test_legacy_notebooks_explain_live_and_resumed_progress():
 
 
 def test_legacy_notebooks_print_resume_header():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
-
-    for path in sorted(root.rglob("*.ipynb")):
-        if path.parent == WORM_ROLLOUT:
-            continue
+    for path in _legacy_executable_notebooks():
         payload = json.loads(path.read_text(encoding="utf-8"))
         code = "\n".join(
             "".join(cell.get("source", []))

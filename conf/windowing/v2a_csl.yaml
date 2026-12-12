@@ -1,0 +1,9 @@
+# Complete 60 s V2a histories retain the native clock and supply at least
+# 201 samples in the two distributed recordings for complete-shift fastC-GC.
+history_seconds: 60.0
+target_seconds: 5.164169588779088
+stride_seconds: 5.164169588779088
+mode: temporal
+respect_boundaries: true
+drop_incomplete_tail: true
+standardize_per_window: false

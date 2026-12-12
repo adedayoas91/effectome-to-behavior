@@ -92,6 +92,7 @@ def implementation_fingerprint(repository_root: str | Path | None = None) -> str
         for path in (
             root / "notebooks" / "_shared.py",
             root / "notebooks" / "_build_notebooks.py",
+            root / "notebooks" / "_v2a_rollout.py",
             root / "pyproject.toml",
             root / "uv.lock",
         )

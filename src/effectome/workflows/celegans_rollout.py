@@ -6,7 +6,7 @@ import csv
 import json
 import logging
 from dataclasses import asdict
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from math import isfinite
 from numbers import Integral
 from pathlib import Path
@@ -17,11 +17,14 @@ from omegaconf import OmegaConf
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
+from effectome.connectivity import ConnectivityConfig
+from effectome.connectivity.native_gc import conventional_gc_runtime
 from effectome.data_module.schema import NeuralRecording, Window
 from effectome.experiments.behavior_rollout_online_policy import fast_refit_loss_decisions
 from effectome.experiments.behavior_rollout_timing_kernels import fit_timing_mechanisms, timing_forecasts
 from effectome.experiments.behavior_supervised import _run_lock
 from effectome.experiments.behavior_transition_graphs import (
+    discover_pcmci_transition_supports,
     discover_transition_supports,
     fit_transition_mechanism,
 )
@@ -35,6 +38,13 @@ from effectome.workflows.resume import content_fingerprint, implementation_finge
 
 CONFIG = Path("conf/behavior_rollout_pipeline/celegans.yaml")
 PREFLIGHT = "preflight.json"
+METHOD_LABELS = {
+    "conventional_cgc": "Conventional c-GC",
+    "conventional_cgc_star": "Conventional c-GC*",
+    "fast_cgc": "fastC-GC",
+    "fast_cgc_star": "fastC-GC*",
+    "pcmci": "PCMCI+ (ParCorr)",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -61,13 +71,19 @@ def _protocol(repo: Path) -> dict[str, Any]:
     alpha = settings["rollout"]["ridge_alpha"]
     if not 0 < frequency <= 1 or not isfinite(alpha) or alpha <= 0:
         raise ValueError("support_frequency must be in (0, 1] and ridge_alpha must be finite and positive")
-    _, methods = load_cross_method_profile("csl_sanity", config_root=repo / "conf")
+    _, gc = load_cross_method_profile("csl_sanity", config_root=repo / "conf")
+    methods = {**gc, "pcmci": ConnectivityConfig(name="pcmci", max_lag=1, alpha=0.05, extra={"tau_min": 1})}
+    packages = {name: version(name) for name in ("numpy", "scikit-learn", "scipy", "fastcgc")}
+    try:
+        tigramite = version("tigramite")
+    except PackageNotFoundError:
+        tigramite = None
     return {
         "settings": settings,
-        "method": asdict(methods["fast_cgc"]),
+        "methods": {name: asdict(methods[name]) for name in METHOD_LABELS},
         "dataset_config_sha256": _digest(repo / "conf/data/c_elegans.yaml"),
         "implementation": implementation_fingerprint(repo),
-        "packages": {name: version(name) for name in ("numpy", "scikit-learn", "scipy", "fastcgc")},
+        "packages": {**packages, "tigramite": tigramite},
     }
 
 
@@ -176,50 +192,63 @@ def _probabilities(values: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
     return probabilities
 
 
-def _forecast_worm(
-    repo: Path,
-    output_root: Path,
+def forecast_path(folder: Path, method: str | None) -> Path:
+    return (folder if method is None else folder / method) / "forecasts.json"
+
+
+def completed_methods(folder: Path, frozen: dict[str, Any]) -> tuple[str | None, ...]:
+    methods = frozen["protocol"].get("methods", (None,))
+    return tuple(method for method in methods if forecast_path(folder, method).is_file())
+
+
+def _method_report(folder: Path, frozen: dict[str, Any]) -> list[dict[str, Any]]:
+    report = _read(folder / "methods.json", "01_fit_and_forecast.ipynb")
+    if report["signature"] != frozen["signature"]:
+        raise ValueError(f"{folder} has an estimator report from a different preflight.")
+    rows = report["methods"]
+    expected = set(frozen["protocol"]["methods"])
+    if len(rows) != len(expected) or {row["method"] for row in rows} != expected:
+        raise ValueError(f"{folder} has incomplete estimator results.")
+    available = {row["method"] for row in rows if row["status"] == "available"}
+    if available != set(completed_methods(folder, frozen)):
+        raise ValueError(f"{folder} has forecast files that disagree with the estimator report.")
+    return rows
+
+
+def _forecast_signature(frozen: dict[str, Any], inventory: dict[str, Any], method: str | None) -> str:
+    parts = (frozen["signature"], inventory)
+    return content_fingerprint(parts if method is None else (*parts, method))
+
+
+def _read_forecast(
+    folder: Path, frozen: dict[str, Any], inventory: dict[str, Any], method: str | None,
+) -> dict[str, Any]:
+    path = forecast_path(folder, method)
+    case = _read(path, "01_fit_and_forecast.ipynb")
+    if case["signature"] != _forecast_signature(frozen, inventory, method) or case.get("method") != method:
+        raise ValueError(f"{path} belongs to a different preflight or estimator.")
+    _verify_artifacts(path.parent, case["artifacts"])
+    return case
+
+
+def _forecast_method(
+    path: Path,
+    signature: str,
+    method: str,
     inventory: dict[str, Any],
-    frozen: dict[str, Any],
+    recording: NeuralRecording,
+    plan: WormPlan,
+    settings: dict[str, Any],
+    neural: np.ndarray,
+    scaler: StandardScaler,
+    readout: MotifReadout,
+    support: np.ndarray,
 ) -> dict[str, Any]:
     index = inventory["worm_index"]
-    folder = output_root / f"worm-{index}"
-    path = folder / "forecasts.json"
-    recording, plan = _collect_worm(repo, inventory, frozen)
-    case_signature = content_fingerprint((frozen["signature"], inventory))
-    if path.is_file():
-        saved = _read(path, "01_fit_and_forecast.ipynb")
-        if saved["signature"] != case_signature:
-            raise ValueError(f"Worm {index} forecasts belong to a different preflight.")
-        _verify_artifacts(folder, saved["artifacts"])
-        return saved["fit_summary"]
-    settings = frozen["protocol"]["settings"]
     rollout = settings["rollout"]
-    _, methods = load_cross_method_profile("csl_sanity", config_root=repo / "conf")
-    n_classes = len(recording.metadata["state_names"])
+    n_classes = readout.n_classes
     labels = recording.behavior["motif"]
-    raw = recording.traces.T.astype(float)
     training = slice(plan.readout_stop, plan.training_stop)
-    scaler = StandardScaler().fit(raw[training])
-    neural = scaler.transform(raw)
-    readout = fit_motif_readout(
-        neural[: plan.readout_stop],
-        labels[: plan.readout_stop],
-        n_classes,
-        **settings["readout"],
-    )
-    discovery = neural[plan.discovery_starts[:, None] + np.arange(plan.discovery_history)]
-    windows = [Window(int(start), int(start + plan.discovery_history)) for start in plan.discovery_starts]
-    evidence = folder / "native-support.json"
-    votes = discover_transition_supports(
-        discovery,
-        windows,
-        methods["fast_cgc"],
-        recording.fps,
-        evidence,
-        content_fingerprint((case_signature, discovery, windows)),
-    )
-    support = votes.mean(axis=0) >= rollout["support_frequency"]
     pooled = fit_transition_mechanism(neural[training][None], support, rollout["ridge_alpha"])
     config = _rollout_config(plan, settings, index)
     shape = (len(plan.origins), n_classes)
@@ -266,6 +295,8 @@ def _forecast_worm(
     }
     fit_summary = {
         "worm_index": index,
+        "method": method,
+        "status": "available",
         "recording_id": inventory["recording_id"],
         "forecast_origins": len(plan.origins),
         "support_edges": int(support.sum()),
@@ -277,8 +308,9 @@ def _forecast_worm(
     _write_json(
         path,
         {
-            "signature": case_signature,
-            "artifacts": {evidence.name: _digest(evidence)},
+            "signature": signature,
+            "method": method,
+            "artifacts": {"native-support.json": _digest(path.parent / "native-support.json")},
             "fit_summary": fit_summary,
             "origins": plan.origins,
             "origin_seconds": recording.time[plan.origins],
@@ -295,19 +327,87 @@ def _forecast_worm(
         },
     )
     logger.info(
-        "Worm %s saved %s forecast origins on %s learned edges",
+        "Worm %s %s saved %s forecast origins on %s learned edges",
         index,
+        method,
         len(plan.origins),
         support.sum(),
     )
     return fit_summary
 
 
+def _forecast_worm(
+    repo: Path, output_root: Path, inventory: dict[str, Any], frozen: dict[str, Any],
+) -> list[dict[str, Any]]:
+    index = inventory["worm_index"]
+    folder = output_root / f"worm-{index}"
+    settings = frozen["protocol"]["settings"]
+    methods = frozen["protocol"]["methods"]
+    results = {
+        method: _read_forecast(folder, frozen, inventory, method)["fit_summary"]
+        for method in methods
+        if forecast_path(folder, method).is_file()
+    }
+    if len(results) != len(methods):
+        recording, plan = _collect_worm(repo, inventory, frozen)
+        raw = recording.traces.T.astype(float)
+        scaler = StandardScaler().fit(raw[plan.readout_stop : plan.training_stop])
+        neural = scaler.transform(raw)
+        if results:
+            previous = next(iter(results))
+            readout = MotifReadout.from_dict(_read_forecast(folder, frozen, inventory, previous)["readout"])
+        else:
+            readout = fit_motif_readout(
+                neural[: plan.readout_stop],
+                recording.behavior["motif"][: plan.readout_stop],
+                len(recording.metadata["state_names"]),
+                **settings["readout"],
+            )
+        discovery = neural[plan.discovery_starts[:, None] + np.arange(plan.discovery_history)]
+        windows = [Window(int(start), int(start) + plan.discovery_history) for start in plan.discovery_starts]
+        for method, raw_config in methods.items():
+            if method in results:
+                continue
+            logger.info("Worm %s fitting %s on %s training windows", index, method, len(windows))
+            path = forecast_path(folder, method)
+            signature = _forecast_signature(frozen, inventory, method)
+            discovery_signature = content_fingerprint((signature, discovery, windows))
+            evidence = path.parent / "native-support.json"
+            config = ConnectivityConfig(**raw_config)
+            try:
+                if method == "pcmci":
+                    votes = discover_pcmci_transition_supports(
+                        discovery, windows, config.resolve(recording.fps), evidence, discovery_signature,
+                    )
+                else:
+                    votes = discover_transition_supports(
+                        discovery, windows, config, recording.fps, evidence, discovery_signature,
+                    )
+                support = votes.mean(axis=0) >= settings["rollout"]["support_frequency"]
+                results[method] = _forecast_method(
+                    path, signature, method, inventory, recording, plan, settings, neural, scaler, readout,
+                    support,
+                )
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                reason = f"{type(error).__name__}: {error}"
+                logger.warning("Worm %s %s unavailable: %s", index, method, reason)
+                results[method] = {
+                    "worm_index": index, "method": method, "status": "unavailable", "reason": reason,
+                }
+    rows = [results[method] for method in methods]
+    _write_json(folder / "methods.json", {"signature": frozen["signature"], "methods": rows})
+    return rows
+
+
 def run_forecasts(repo: Path, output_root: Path) -> list[dict[str, Any]]:
-    """Fit each worm independently, with future-free forecast origins and selection."""
+    """Fit each estimator on the same within-worm training and forecast grid."""
     frozen = _load_preflight(repo, output_root)
-    with _run_lock(output_root), threadpool_limits(limits=1):
-        return [_forecast_worm(repo, output_root, inventory, frozen) for inventory in frozen["worms"]]
+    with _run_lock(output_root), threadpool_limits(limits=1), conventional_gc_runtime():
+        return [
+            row
+            for inventory in frozen["worms"]
+            for row in _forecast_worm(repo, output_root, inventory, frozen)
+        ]
 
 
 def _disconnect(
@@ -404,19 +504,19 @@ def summarize(
     frozen = _load_preflight(repo, output_root)
     settings = frozen["protocol"]["settings"]
     pending = []
+    rows: list[dict[str, Any]] = []
     with _run_lock(output_root), threadpool_limits(limits=1):
         for inventory in frozen["worms"]:
             index = inventory["worm_index"]
             folder = output_root / f"worm-{index}"
-            case = _read(folder / "forecasts.json", "01_fit_and_forecast.ipynb")
-            if case["signature"] != content_fingerprint((frozen["signature"], inventory)):
-                raise ValueError(f"Worm {index} forecasts belong to a different preflight.")
-            _verify_artifacts(folder, case["artifacts"])
             missing = set(rois) - set(inventory["roi_ids"])
             if missing:
                 raise ValueError(f"Worm {index} lacks recording-local ROI IDs {sorted(missing)}")
-            pending.append((inventory, folder, case))
-        rows = []
+            if "methods" in frozen["protocol"]:
+                rows.extend(row for row in _method_report(folder, frozen) if row["status"] == "unavailable")
+            for method in completed_methods(folder, frozen):
+                case = _read_forecast(folder, frozen, inventory, method)
+                pending.append((inventory, forecast_path(folder, method).parent, case))
         for inventory, folder, case in pending:
             target = np.asarray(case["actual_occupancy"])
             losses = {

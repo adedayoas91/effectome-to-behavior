@@ -25,7 +25,11 @@ def test_all_notebooks_validate_the_migrated_environment_and_compile():
         is_worm_rollout = path.parent.name == "c_elegans"
         payload = json.loads(path.read_text())
         assert payload["metadata"]["language_info"]["version"].startswith("3.14"), path
-        first_code = next(cell for cell in payload["cells"] if cell["cell_type"] == "code")
+        code = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]
+        if path.parent.parent.parent == NOTEBOOK_ROOT / "v2a_rsns" and path.parent.name == "09_cross_method":
+            assert path.name == "shared_transitions.ipynb" and not code, path
+            continue
+        first_code = code[0]
         bootstrap = "".join(first_code["source"])
         if is_worm_rollout:
             assert "if sys.version_info[:2] != (3, 14):" in bootstrap, path

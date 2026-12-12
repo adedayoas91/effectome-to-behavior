@@ -1,8 +1,10 @@
 # C. elegans motif rollout
 
-The empirical pilot transfers the pooled and local neural mechanisms,
-fixed fastC-GC support, and completed-forecast selector from the confirmed
-synthetic rollout. Each NoStim worm gets a separate fit. The recordings
+The empirical pilot transfers the pooled and local neural mechanisms and
+completed-forecast selector from the synthetic rollout. Each NoStim worm gets
+a shared behavioral readout and separate fits for conventional c-GC,
+conventional c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ with ParCorr.
+The recordings
 have different neuron sets and sampling rates, and their supplied targets
 are eight neural-derived fictive motor motifs. The score measures prediction
 of those annotations from held-out fluorescence histories. [NoStim source](https://github.com/akshey-kumar/BunDLe-Net/tree/cbefad93fe98b5860c7e219e5af9a7bb0a177143/data/raw) · [Kato et al.](https://pubmed.ncbi.nlm.nih.gov/26478179/) · [Synthetic tuning](effectome_rollout_tuning.md)
@@ -53,12 +55,29 @@ of those annotations from held-out fluorescence histories. [NoStim source](https
   no simulator switch times or paired intervention truth.
   [Forecast selection](effectome_rollout_online.md) · [fastC-GC](https://arxiv.org/abs/2610.37883)
 
+## Compare the connectivity estimates
+
+Each method estimates its own directed lag-one support on the same training
+windows. For each native support, fit the same signed additive mechanism
+and apply the same forecast policy. We preserve any agreement or differences
+in the learned supports, including empty outgoing rows. The rollout comparison
+uses the original ROI order, readout, origins, and standardized innovations.
+The policy may choose a pooled fit for one estimator and a local fit for
+another at the same origin. The explorer labels both fits alongside their
+signed weight matrices and paired motif probability changes.
+
+The five-method run writes individual artifacts under
+`outputs/celegans-rollout/<RUN_ID>/worm-<index>/<method>/`. The
+`worm-<index>/methods.json` report lists completed methods and the reasons
+for any unavailable results. The methods run independently, so a failed
+backend remains visible alongside the methods that completed.
+
 ## Run and interpret
 
 Run the three [numbered notebooks](../notebooks/README.md#c-elegans-motif-rollout)
 in `notebooks/c_elegans/` using the project Python 3.14 environment.
 Notebook 00 verifies inputs and saves the run's preflight. Notebook 01
-learns one support mask per worm and fits and forecasts with both mechanisms.
+learns one mask per method and worm, then fits and forecasts with both mechanisms.
 Notebook 02 compares multiclass Brier scores against the always-pooled,
 always-local, decoded persistence and training prevalence baselines.
 Decoded persistence repeats the motif distribution from the last observed
@@ -78,13 +97,13 @@ different neurons. Run a single worm for a named ROI comparison.
 Use a new `RUN_ID` if the chosen recordings, data path, implementation, or
 settings change. To refit a run made with the 1,000-iteration cap, set a
 fresh ID such as `motif-rollout-02` in all three notebooks and start at 00.
-Open that run in the explorer with
-`--run-root outputs/celegans-rollout/motif-rollout-02`.
-Re-running notebook 01 under the same configuration reuses completed
-forecast artifacts. The notebook outputs are JSON and CSV
-under `outputs/celegans-rollout/<RUN_ID>/`. Git history retains the retired estimator notebooks.
+Open the five-method run in the explorer with `--run-id motif-csl-01`
+or the new ID used in notebooks 00–02. Re-running notebook 01 under the same
+protocol reuses the completed forecasts per method. The notebook outputs are
+JSON and CSV under `outputs/celegans-rollout/<RUN_ID>/`. Git history retains
+the retired estimator notebooks.
 
-## Verification on the five bundled recordings
+## Historical verification of the fastC-GC pilot
 
 All three notebooks executed in order in fresh Python 3.14 Jupyter kernels.
 The original verification run used the 1,000-iteration cap and saved 1,073

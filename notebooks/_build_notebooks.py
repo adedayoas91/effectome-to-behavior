@@ -167,6 +167,8 @@ def with_repository_bootstrap(cells: list[dict]) -> list[dict]:
         len(cells),
     )
     cells = json.loads(json.dumps(cells))
+    if first_code == len(cells):
+        return cells
     first_markdown = next((cell for cell in cells if cell["cell_type"] == "markdown"), None)
     if first_markdown is not None:
         first_markdown["source"].extend(["\n", f"{ENVIRONMENT_NOTE}\n"])
@@ -460,94 +462,19 @@ print_stage_status(run)
 
 
 def notebook_shared_transitions(dataset: DatasetSpec) -> list[dict]:
-    """One canonical training-owned reference for every estimator in a recording."""
+    """Point historical per-recording entry points to the numbered V2a workflow."""
     return [
         markdown_cell(
-            f"# {dataset.label}: Shared Manifold-Transition Comparison",
+            f"# {dataset.label}: Shared transition workflow",
             "",
-            "Canonical adopted analysis: one raw training-owned manifold and one held-out event table serve every estimator. Run the synthetic framework validation before interpreting biological results.",
-            "Prerequisite: this recording's `00_preprocessing/preprocess.ipynb` raw_recording checkpoint. Individual graph-state, community, manifold and linking notebooks are optional.",
-            "The helper rebuilds identity-preprocessed windows from raw_recording and disables per-window standardization; it never reuses descriptive manifolds or globally standardized windows.",
-            "All eight retained estimators are requested by default. Fixed settings are development choices; unavailable fits and insufficient raw support remain explicit.",
-            PROGRESS_NOTE,
-        ),
-        code_cell(f'''
-from dataclasses import replace
-
-from omegaconf import OmegaConf
-
-from effectome.data_module import WindowConfig
-from effectome.workflows.cross_method import load_cross_method_profile, write_cross_method_report
-from notebooks._shared import (
-    PROJECT_ROOT,
-    make_run,
-    print_notebook_header,
-    print_stage_status,
-    run_shared_transition_comparison,
-    stage_artifact_path,
-)
-
-DATASET_OUTPUT_ID = "{dataset.dataset_id}"
-RECORDING_ID = "{dataset.recording_id}"
-OUTPUT_ROOT = PROJECT_ROOT / "outputs" / "analysis" / DATASET_OUTPUT_ID / RECORDING_ID
-RUN_ID = "shared-transitions"
-METHOD = "cross-method"
-FORCE = False
-
-shared_run = make_run(OUTPUT_ROOT, "reference", "shared")
-RAW_RECORDING_PATH = stage_artifact_path(shared_run, "raw_recording")
-WINDOW_CONFIG_PATH = PROJECT_ROOT / "conf" / "windowing" / "primary_physical.yaml"
-window_data = OmegaConf.to_container(OmegaConf.load(WINDOW_CONFIG_PATH), resolve=True)
-if not isinstance(window_data, dict):
-    raise TypeError(f"Expected a mapping in {{WINDOW_CONFIG_PATH}}")
-WINDOW_CFG = replace(WindowConfig(**window_data), standardize_per_window=False)
-COMPARISON_CFG, METHOD_CONFIGS = load_cross_method_profile("development")
-GROUPS = {{}}  # Optional anatomy/training-established groups: {{"name": ["neuron_id", ...]}}
-
-run = make_run(OUTPUT_ROOT, RUN_ID, METHOD)
-print_notebook_header(
-    run,
-    title="{dataset.label} shared manifold-transition comparison",
-    expected_stages=["raw_recording_input", "cross_method_windows", "cross_method_comparison"],
-    force=FORCE,
-)
-'''),
-        code_cell('''
-report = run_shared_transition_comparison(
-    run,
-    raw_recording_path=RAW_RECORDING_PATH,
-    window_cfg=WINDOW_CFG,
-    comparison_cfg=COMPARISON_CFG,
-    method_configs=METHOD_CONFIGS,
-    groups=GROUPS,
-    force=FORCE,
-)
-print("Shared fitted reference:", report["fit_scope_id"])
-print("Training/evaluation events:",
-      len(report["events"]["train_rows"]), len(report["events"]["evaluation_rows"]))
-for method, result in report["methods"].items():
-    if result["status"] == "available":
-        print(method, "held-out graph gain:", result["prediction"]["log_loss_gain"])
-        print("  Native graph states:", result["native_graph_states"]["status"])
-    else:
-        print(method, "unavailable:", result["reason"])
-print("Neuronal identity source:", report["neuron_id_source"])
-print_stage_status(run)
-'''),
-        markdown_cell(
-            "## Paired reports and candidate interpretation",
+            "Use the numbered V2a-RSN notebooks in order:",
             "",
-            "The empirical manifold transition matrix is shared. Each method contributes predicted conditional transitions and, where available, its own graph-state correspondence. Positive omission scores are transition-specific predictive evidence, not biological necessity. Inspect stays, competing destinations, unavailable fits, and synthetic recovery before selecting biological candidates.",
+            "1. [00 · Data and timing](../../00_data_and_timing.ipynb)",
+            "2. [01 · Fit and forecast](../../01_fit_and_forecast.ipynb)",
+            "3. [02 · Compare connectivity](../../02_compare_connectivity.ipynb)",
+            "",
+            f'Set `SELECTED_RECORDINGS = ("{dataset.recording_id}",)` in notebook 00 to run only this recording.',
         ),
-        code_cell('''
-REPORT_DIRECTORY = run.run_dir / "reports"
-paths = write_cross_method_report(report, REPORT_DIRECTORY)
-print("Comparison, candidate table, event table and summary:")
-for path in paths:
-    print(path)
-print("Family-aware candidate summaries:", len(report["family_rank_synthesis"]))
-print("Claim boundaries:", report["scientific_claims"])
-'''),
     ]
 
 
@@ -1308,6 +1235,9 @@ print("Saved:", gif_path)
 
 
 def main() -> None:
+    from notebooks._build_v2a_rollout import write_v2a_rollout
+
+    write_v2a_rollout(ROOT / "v2a_rsns")
     write_notebook(ROOT / "10_validation" / "state_calibration.ipynb", notebook_state_calibration())
     write_notebook(
         ROOT / "11_visualization" / "manifold_trajectory_3d.ipynb",

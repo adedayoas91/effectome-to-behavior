@@ -20,7 +20,7 @@ focused, scroll to zoom around the pointer or use the **+** and **−** keys.
 Run from the application repository in the project Python 3.14 environment.
 
 ```sh
-.venv/bin/python -m scripts.celegans_intervention_explorer --run-id motif-rollout-02
+.venv/bin/python -m scripts.celegans_intervention_explorer --run-id motif-csl-01
 ```
 
 Open the local address printed by the command. The default port is 8765.
@@ -34,6 +34,13 @@ implementation, data configuration, and package versions.
 Stop it with Ctrl+C. [C. elegans notebook workflow](../notebooks/README.md#c-elegans-motif-rollout)
 
 ## What the controls do
+
+- **Estimator and comparison.** Pick the primary estimate and a second method
+  for the same worm. Both replays use the current origin and disconnected ROI
+  set. The matrices use a shared signed scale and ROI order, and the result
+  table compares each method's paired motif probability changes. The displayed
+  Brier scores summarize each method's factual forecasts on held-out origins.
+  Graph overlap describes shared directed edges.
 
 - **Forecast origin.** Use the last observed neural state and the exact
   pooled or local mechanism selected at that origin by the frozen policy.

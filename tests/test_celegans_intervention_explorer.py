@@ -204,6 +204,83 @@ def test_explorer_group_cut_replays_one_joint_forecast(saved_forecast, position,
     assert trial.explorer.intervene(_WORM, origin, []) == baseline
 
 
+def test_explorer_compares_estimator_artifacts_at_the_same_origin_and_roi(saved_forecast):
+    trial = saved_forecast
+    root = trial.explorer.run_root
+    preflight_path = root / explorer_module.PREFLIGHT
+    preflight = json.loads(preflight_path.read_text())
+    del preflight["signature"]
+    methods = ("pcmci", "fast_cgc", "conventional_cgc")
+    preflight["protocol"]["methods"] = {name: {"name": name} for name in methods}
+    signature = content_fingerprint(preflight)
+    _write_json(preflight_path, {**preflight, "signature": signature})
+
+    original = json.loads(trial.case.read_text())
+    cross = trial.models[0].cross_weights.copy()
+    cross[0] = 0
+    alternative = AdditiveMechanism(
+        trial.models[0].intercept, trial.models[0].self_weights, cross,
+        trial.models[0].noise_scale, cross != 0,
+    )
+    factual_pcmci = np.stack([
+        _paired_reference(trial.neural[origin], alternative, trial.readout, trial.config, int(origin))
+        for origin in trial.origin
+    ])
+    inventory = preflight["worms"][0]
+    method_cases = {
+        "fast_cgc": original,
+        "pcmci": {
+            **original,
+            "pooled_fit": asdict(alternative),
+            "selected_local": np.zeros(len(trial.origin), dtype=bool),
+            "forecasts": {"selected": factual_pcmci},
+        },
+    }
+    for method, case in method_cases.items():
+        _write_json(trial.case.parent / method / "forecasts.json", {
+            **case,
+            "signature": content_fingerprint((signature, inventory, method)),
+            "method": method,
+        })
+    _write_json(trial.case.parent / "methods.json", {
+        "signature": signature,
+        "methods": [
+            {"method": "fast_cgc", "status": "available"},
+            {"method": "pcmci", "status": "available"},
+            {"method": "conventional_cgc", "status": "unavailable", "reason": "Missing fixture backend"},
+        ],
+    })
+
+    explorer = explorer_module.Explorer(trial.explorer.repo, root)
+    worm = explorer.describe()["worms"][0]
+    assert [entry["id"] for entry in worm["methods"]] == ["pcmci", "fast_cgc"]
+    assert worm["unavailable_methods"] == [{
+        "id": "conventional_cgc", "label": "Conventional c-GC", "reason": "Missing fixture backend",
+    }]
+    assert [entry["id"] for entry in explorer.worm(_WORM, "pcmci")["neurons"]] == list(_ROIS)
+    assert explorer.worm(_WORM, "pcmci")["neurons"][0]["outgoing_edges"] == 0
+    assert explorer.worm(_WORM, "fast_cgc")["neurons"][0]["outgoing_edges"] == 1
+
+    origin = int(trial.origin[0])
+    fast = explorer.intervene(_WORM, origin, [2])
+    pcmci = explorer.intervene(_WORM, origin, [2], method="pcmci")
+    assert fast == explorer.intervene(_WORM, origin, [2], method="fast_cgc")
+    assert fast["method"] == "fast_cgc"
+    assert pcmci["method"] == "pcmci"
+    assert pcmci["origin"] == fast["origin"] == origin
+    assert pcmci["off"] == fast["off"] == [2]
+    assert pcmci["removed_edges"] == 0
+    assert fast["removed_edges"] == 1
+    assert pcmci["effectome"] == [edge for edge in fast["effectome"] if edge[0] != 0]
+    np.testing.assert_array_equal(pcmci["delta_pp"], np.zeros(3))
+    np.testing.assert_allclose(pcmci["factual"], factual_pcmci[0], rtol=0, atol=1e-12)
+    assert np.max(np.abs(fast["delta_pp"])) > 0.01
+
+    for method in ("conventional_cgc", "../forecasts.json"):
+        with pytest.raises(ValueError, match="unavailable"):
+            explorer.intervene(_WORM, origin, [2], method=method)
+
+
 def test_explorer_rejects_unknown_and_ineligible_inputs(saved_forecast):
     explorer = saved_forecast.explorer
     origin = int(saved_forecast.origin[0])
@@ -260,10 +337,10 @@ def test_dynamics_qualifies_leads_and_compares_group_members_at_matched_origins(
 
 def test_dynamics_hides_unqualified_results_and_handles_a_same_motif_single_cut(saved_forecast, monkeypatch):
     explorer = saved_forecast.explorer
-    validation = explorer._lead_validation(_WORM)
+    validation = explorer._lead_validation(_WORM, None)
     monkeypatch.setattr(
         explorer, "_lead_validation",
-        lambda _: explorer_module.LeadValidation(
+        lambda _index, _method: explorer_module.LeadValidation(
             validation.probabilities, validation.model_brier, validation.prevalence_brier, 0,
         ),
     )
@@ -317,6 +394,11 @@ def test_explorer_query_parsing():
     assert explorer_module._off_query({}) == ()
     assert explorer_module._off_query({"off": [""]}) == ()
     assert explorer_module._off_query({"off": ["41,2"]}) == (2, 41)
+    assert explorer_module._method_query({}) is None
+    assert explorer_module._method_query({"method": ["pcmci"]}) == "pcmci"
+    for method in ([""], ["legacy"], ["../forecasts.json"], ["pcmci", "fast_cgc"]):
+        with pytest.raises(ValueError, match="available methods"):
+            explorer_module._method_query({"method": method})
     for field in ([""], ["-1"], ["٣"], ["1", "2"], ["3.0"]):
         with pytest.raises(ValueError, match="valid worm integer"):
             explorer_module._integer_query({"worm": field}, "worm")

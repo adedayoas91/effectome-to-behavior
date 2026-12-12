@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +12,10 @@ import numpy as np
 from effectome.connectivity import ConnectivityConfig
 from effectome.connectivity.native_gc import conventional_gc_runtime
 from effectome.data_module.schema import Window
-from effectome.experiments.behavior_transition_graphs import discover_transition_supports
-from effectome.experiments.mechanism_validation import _write_json
+from effectome.experiments.behavior_transition_graphs import (
+    discover_pcmci_transition_supports,
+    discover_transition_supports,
+)
 from effectome.workflows.resume import content_fingerprint
 
 logger = logging.getLogger(__name__)
@@ -26,72 +26,6 @@ METHOD_NAMES = (
     "fast_cgc_star",
     "pcmci",
 )
-
-
-def _pcmci_votes(
-    histories: np.ndarray,
-    windows: list[Window],
-    method: ConnectivityConfig,
-    evidence: Path,
-    signature: str,
-) -> np.ndarray:
-    """Keep Tigramite's lag-one graph together with its underlying test results."""
-    if method.max_lag != 1 or method.extra.get("tau_min", 1) != 1:
-        raise ValueError("the rollout comparison requires PCMCI+ at lag one only")
-    if method.absolute or method.threshold != 0:
-        raise ValueError("PCMCI+ uses its native graph and p cutoff without magnitude filtering")
-    if not 0 < method.alpha <= 1:
-        raise ValueError("PCMCI+ alpha must be in (0, 1]")
-
-    if evidence.is_file():
-        saved = json.loads(evidence.read_text())
-        if saved.get("signature") != signature:
-            raise ValueError("PCMCI+ support evidence belongs to another study")
-        return np.asarray(saved["support"])
-
-    from tigramite import data_processing as pp
-    from tigramite.independence_tests.parcorr import ParCorr
-    from tigramite.pcmci import PCMCI
-
-    n_nodes = histories.shape[-1]
-    expected_result_shape = (n_nodes, n_nodes, 2)
-    window_evidence = []
-    masks = []
-    for history in histories:
-        estimator = PCMCI(dataframe=pp.DataFrame(history), cond_ind_test=ParCorr(), verbosity=0)
-        result = estimator.run_pcmciplus(
-            tau_min=1,
-            tau_max=1,
-            pc_alpha=method.extra.get("pc_alpha", method.alpha),
-            **method.extra.get("run_kwargs", {}),
-        )
-        graph = np.asarray(result["graph"])
-        p_values = np.asarray(result["p_matrix"])
-        statistics = np.asarray(result["val_matrix"])
-        if any(value.shape != expected_result_shape for value in (graph, p_values, statistics)):
-            raise ValueError("expected source-by-target-by-lag Tigramite evidence with tau0 and tau1")
-        mask = (graph[:, :, 1] == "-->") & (p_values[:, :, 1] <= method.alpha)
-        np.fill_diagonal(mask, False)
-        masks.append(mask)
-        window_evidence.append({"graph": graph, "p_matrix": p_values, "val_matrix": statistics})
-
-    votes = np.stack(masks)
-    _write_json(
-        evidence,
-        {
-            "signature": signature,
-            "support": votes,
-            "raw_histories": [[window.start, window.stop] for window in windows],
-            "native_diagnostics": {
-                "backend": "PCMCI+ (ParCorr)",
-                "tigramite_version": version("tigramite"),
-                "axis_order": "source, target, lag",
-                "support_rule": "lag-one native directed edge and p <= alpha; self-edges excluded",
-                "windows": window_evidence,
-            },
-        },
-    )
-    return votes
 
 
 def _validate_votes(name: str, votes: np.ndarray, shape: tuple[int, ...]) -> None:
@@ -137,7 +71,7 @@ def collect_supports(
                 if method.name != name:
                     raise ValueError(f"configuration for {name} selects {method.name}")
                 if name == "pcmci":
-                    support = _pcmci_votes(
+                    support = discover_pcmci_transition_supports(
                         histories, windows, method.resolve(fps), evidence, method_signature,
                     )
                 else:

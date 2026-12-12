@@ -1341,6 +1341,26 @@ def run_linking(
     )
 
 
+def _complete_history_ranges(recording: NeuralRecording) -> NeuralRecording:
+    """Keep the original samples and restrict windows to contiguous usable intervals."""
+    valid = np.isfinite(recording.traces).all(axis=0)
+    if recording.neural_validity is not None:
+        valid &= np.asarray(recording.neural_validity, dtype=bool).all(axis=0)
+    if ranges := recording.metadata.get("valid_ranges"):
+        declared = np.zeros_like(valid)
+        for start, stop in ranges:
+            declared[start:stop] = True
+        valid &= declared
+    for key in ("gap_intervals", "bad_frame_intervals"):
+        for start, stop in recording.metadata.get(key) or ():
+            valid[start:stop] = False
+    boundaries = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+    if not boundaries.size:
+        raise ValueError("the recording has no complete neural samples")
+    ranges = [tuple(map(int, interval)) for interval in boundaries.reshape(-1, 2)]
+    return replace(recording, metadata={**recording.metadata, "valid_ranges": ranges})
+
+
 def run_shared_transition_comparison(
     run: ResumableRun,
     *,
@@ -1349,6 +1369,8 @@ def run_shared_transition_comparison(
     comparison_cfg: CrossMethodConfig,
     method_configs: Mapping[str, ConnectivityConfig],
     groups: Mapping[str, list[str]] | None = None,
+    retain_graphs: bool = False,
+    complete_histories: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """Canonical shared comparison rebuilt from an untransformed raw checkpoint."""
@@ -1357,13 +1379,19 @@ def run_shared_transition_comparison(
         raise TypeError("shared transitions require a raw NeuralRecording checkpoint")
     # The raw checkpoint is saved before user-selected descriptive preprocessing.
     # Rebuild the prospective identity path instead of reusing standardized windows.
+    if complete_histories:
+        if not window_cfg.respect_boundaries:
+            raise ValueError("complete histories require respect_boundaries")
+        recording = _complete_history_ranges(recording)
+    window_config = replace(window_cfg, standardize_per_window=False)
+    window_provenance = asdict(window_config)
+    if complete_histories:
+        window_provenance["complete_histories"] = True
     windows = _execute_stage(
         run,
         "cross_method_windows",
-        lambda: make_windows(
-            preprocess(recording, PreprocessConfig()), replace(window_cfg, standardize_per_window=False)
-        ),
-        config=asdict(replace(window_cfg, standardize_per_window=False)),
+        lambda: make_windows(preprocess(recording, PreprocessConfig()), window_config),
+        config=window_provenance,
         dependencies={"raw_recording": Path(raw_recording_path).resolve()},
         force=force,
     )
@@ -1376,12 +1404,14 @@ def run_shared_transition_comparison(
             method_configs=method_configs,
             neuron_ids=[str(value) for value in recording.neuron_ids],
             groups=groups,
+            retain_graphs=retain_graphs,
         ),
         config={
             "comparison": asdict(comparison_cfg),
             "methods": {name: asdict(cfg) for name, cfg in method_configs.items()},
             "groups": dict(groups or {}),
             "windows": asdict(window_cfg),
+            **({"retain_graphs": True} if retain_graphs else {}),
         },
         dependencies={
             "raw_recording": Path(raw_recording_path).resolve(),

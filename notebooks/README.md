@@ -8,16 +8,21 @@ Run these notebooks in order with the project Python 3.14 `.venv` kernel.
    pinned input files and freezes the chronological partitions and forecast timing.
    The default uses all five worms. Set `WORM_INDICES = (0,)` for a quick pilot.
 2. [01 · Fit and forecast](c_elegans/01_fit_and_forecast.ipynb) trains the
-   motif-probability readout, learns fastC-GC support on training windows, and
-   compares pooled and trailing local rollouts with the tuned selector.
+   shared motif-probability readout and fits conventional c-GC, conventional
+   c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ independently. Each method
+   has its own support, pooled and trailing local fits, and selector decisions.
 3. [02 · Score and disconnections](c_elegans/02_score_and_disconnections.ipynb)
    compares held-out multiclass Brier scores against pooled, local, decoded
    persistence, and training-prevalence forecasts. A nonempty
    `DISCONNECT_ROIS` requests paired model-based motif-probability shifts.
 
-From the application repository, install the locked environment with
-`uv sync --python 3.14 --locked --extra notebooks`. The three notebooks use
-the installed fastC-GC backend and the categorical readout.
+From the application repository, install the application and conventional CPU
+environments.
+
+```bash
+uv sync --python 3.14 --locked --extra notebooks --extra csl
+uv sync --project tools/conventional-cgc --python 3.13.5 --locked
+```
 
 The default inputs are `NoStim_Data.mat`, `ClassIDs_279.mat`, and
 `Order279.mat` in `data/c_elegans/bundle_net_raw/`. Set `DATA_ROOT` in
@@ -25,22 +30,26 @@ notebook 00 if the same files are stored elsewhere. The source and checksums
 are pinned in [the C. elegans data configuration](../conf/data/c_elegans.yaml).
 
 The workflow uses the source `deltaFOverF` traces before the added BunDLe-Net
-filter. Each worm has its own readout, support, and forecast evaluation.
+filter. Each worm has its own readout and held-out forecast origins. Estimators
+within that worm share the readout, partitions, ROI order, and standardized
+innovations. Their graph supports and forecast results are saved separately.
 The targets are supplied neural-derived fictive motor motifs, and the
 forecasts give probabilities for those motifs. Forecast scores describe
 held-out annotation prediction. Optional disconnections describe probability
 shifts in the fitted model.
 
 Set the same `RUN_ID` in all three notebooks. The default output directory
-is `outputs/celegans-rollout/motif-rollout-01/`, with `preflight.json` and
-`summary.json` at the run level. Each `worm-<index>/` directory contains
-`forecasts.json`, `scores.csv`, and `disconnections.json` when requested.
+is `outputs/celegans-rollout/motif-csl-01/`, with `preflight.json` and
+`summary.json` at the run level. Each `worm-<index>/` directory contains a
+`methods.json` coverage report. Each fitted method has its own subdirectory
+with `native-support.json`, `forecasts.json`, `scores.csv`, and optional
+`disconnections.json`. Read the coverage report before comparing methods.
 Use a fresh `RUN_ID` for changes to input settings, selected worms, or
 the workflow configuration.
 
 Open the [intervention explorer](../docs/celegans_intervention_explorer.md)
-after notebook 01 to compare motif forecasts while switching outgoing
-connections off or on for individual neurons or groups.
+after notebook 01 to compare two fitted methods at a time. Both matrices and
+the corresponding motif shifts use the same origin and neuron selection.
 
 The older worm estimator, clustering, and visualization lanes remain in Git
 history. Regenerate the three active notebooks with
@@ -48,21 +57,30 @@ history. Regenerate the three active notebooks with
 
 ## V2a-RSN shared-transition notebooks
 
-For each V2a recording, the shared-transition path is
-`00_preprocessing/preprocess.ipynb` followed by
-`09_cross_method/shared_transitions.ipynb`. It rebuilds raw identity windows,
-fits one shared training-owned manifold, and compares all eight methods on
-the same held-out events. Start with
-[framework validation](../synthetic/README.md) before interpreting results.
-Estimation and descriptive notebooks remain available per recording in
-`v2a_rsns/220119_F2_run11/` and `v2a_rsns/220127_F4_run2/`.
+1. [00 · Data and timing](v2a_rsns/00_data_and_timing.ipynb) verifies the
+   source files and records the selected recordings and analysis profile.
+2. [01 · Fit and forecast](v2a_rsns/01_fit_and_forecast.ipynb) fits the shared
+   training-owned manifold and five separate CSL estimators within each fish.
+3. [02 · Compare connectivity](v2a_rsns/02_compare_connectivity.ipynb) reads the
+   saved graphs and scores, displays matrices at matched held-out origins, and
+   exports a report for each recording.
 
-The generated V2a notebooks retain fastC-GC, fastC-GC*, partial correlation,
+Use the same `RUN_ID` in all three notebooks. The default `v2a-csl-01`
+includes `220119_F2_run11` and `220127_F4_run2`. Set `SELECTED_RECORDINGS`
+or change the profile in notebook 00. The `v2a_csl` profile uses complete 60-second
+histories. Choose `PROFILE = "development"` in notebook 00 and a separate
+run ID to use the historical eight-estimator comparison. In notebook 02,
+set `EVALUATION_EVENT` and optionally `FOCUS_ROIS` to inspect outgoing targets.
+The former per-recording notebook 09 paths now link to the numbered workflow.
+[Fresh-start run guide](../exec_order.md)
+
+The individual V2a inspection notebooks retain fastC-GC, fastC-GC*, partial correlation,
 constant and windowed sparse VAR, switching VAR, and smooth and fused TVVAR.
 The numbered stage directory supplies execution order and the filename
-identifies the estimator. PCMCI+ and JPCMCI+ remain registry-backed
-configurations. V2a-RSN datasets 03 and 04 are deferred until their paths and
-schemas have been confirmed.
+identifies the estimator. Lag-one PCMCI+ with ParCorr is part of the five-way
+shared profile. The JPCMCI+ adapter is available for explicitly pooled context
+analyses. V2a-RSN datasets 03 and 04 are deferred until their paths and schemas
+have been confirmed.
 
 ### Output layout
 
@@ -142,10 +160,10 @@ rows, while state/community/manifold transitions reset across their intervals.
 The explicit `500/15/15` profile and strict all-bad-frames-as-boundaries policy
 remain labeled sensitivities.
 
-### Order and parallelism for each V2a recording
+### Order for the optional per-recording analyses
 
-1. Run `00_preprocessing/preprocess.ipynb`. This is the only writer to the shared
-   recording and raw-window checkpoints.
+1. Run the recording's `00_preprocessing/preprocess.ipynb` to prepare its legacy
+   shared recording and window checkpoints.
 2. Run `08_evaluation/primary_m0_m1.ipynb` for the outer-owned primary comparison.
    The historical descriptive stages below are optional and their stitched
    outputs do not establish prospective validation.

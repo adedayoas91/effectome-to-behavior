@@ -25,6 +25,7 @@ METHOD_FAMILIES = {
     "fast_cgc_star": "gc",
     "conventional_cgc": "gc",
     "conventional_cgc_star": "gc",
+    "pcmci": "constraint_based",
 }
 
 

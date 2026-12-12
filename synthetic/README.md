@@ -139,6 +139,29 @@ learned graphs. The active-cut errors use the archived oracle-active
 definition based on the terminal window.
 [Smoke report](../outputs/effectome-rollout-csl/smoke/csl-01/report.json)
 
+### Replay with a trailing-window fit
+
+The refit comparison reuses notebook 01's native and dense supports,
+held-out origins, and simulator targets. For each support, it reruns the
+pooled fit and fits a second mechanism on the 256 observations ending at
+each origin. Both fits use the same frozen readout, ridge penalty, and
+rollout innovations. The replay scores the driver pair and each driver
+individually, and records intact forecasts for the same origins.
+
+```sh
+.venv/bin/python -m synthetic.csl_rollout_refit \
+  --archive outputs/effectome-rollout-csl/retrospective/csl-01 \
+  --readouts outputs/effectome-rollout-support/confirmation/support-01 \
+  --output outputs/effectome-rollout-csl/retrospective/csl-01/trailing-refit-paired \
+  --workers 4
+```
+
+Choose a new output directory for each replay. To reproduce the archived
+pooled forecasts as closely as possible, use the same upstream support
+directory that was used on the original machine. The replay report logs
+the readout digest and the numerical drift from the archived pooled curves
+for every case. The paired comparison always uses one readout for both fits.
+
 The 11 previous notebooks and their development guide are under
 [archive/](archive/README.md). Their original case outputs and evidence
 bundles use their historical paths. The three active notebooks can be

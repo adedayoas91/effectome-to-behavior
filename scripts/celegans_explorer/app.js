@@ -4,6 +4,12 @@ const byId = (id) => document.getElementById(id);
 const ui = {
   run: byId("run-label"),
   worm: byId("worm"),
+  methodControls: byId("method-controls"),
+  method: byId("method"),
+  compareMethod: byId("compare-method"),
+  methodStatus: byId("method-status"),
+  unavailableMethods: byId("unavailable-methods"),
+  unavailableMethodList: byId("unavailable-method-list"),
   origin: byId("origin"),
   previous: byId("previous"),
   next: byId("next"),
@@ -61,6 +67,9 @@ const ui = {
   legend: byId("motif-legend"),
   effectomeCanvas: byId("effectome-matrix"),
   effectomeViewport: byId("effectome-viewport"),
+  effectomeName: byId("effectome-name"),
+  matrixLink: byId("matrix-link"),
+  matrixLayout: byId("matrix-layout"),
   effectomeFit: byId("effectome-fit"),
   effectomeZoom: byId("effectome-zoom"),
   effectomeReset: byId("effectome-reset"),
@@ -69,6 +78,17 @@ const ui = {
   effectomePositive: byId("effectome-pos"),
   effectomeCell: byId("effectome-cell"),
   effectomeEmphasis: byId("effectome-emphasis"),
+  comparisonMatrixPane: byId("comparison-matrix-pane"),
+  comparisonMatrixName: byId("comparison-matrix-name"),
+  comparisonCanvas: byId("comparison-matrix"),
+  comparisonViewport: byId("comparison-matrix-viewport"),
+  comparisonStatus: byId("comparison-status"),
+  comparisonResults: byId("comparison-results"),
+  comparisonSummary: byId("comparison-summary"),
+  comparisonScores: byId("comparison-scores"),
+  primaryEffectLabel: byId("primary-effect-label"),
+  comparisonEffectLabel: byId("comparison-effect-label"),
+  comparisonEffects: byId("comparison-effects"),
 };
 const defaultCamera = { yaw: 0.72, pitch: 0.50 };
 const defaultZoom = { scale: 1, offsetX: 0, offsetY: 0 };
@@ -78,6 +98,9 @@ const zoomHint = "With the plot focused, scroll or use +/− to zoom. Select a p
 const state = {
   run: null,
   worm: null,
+  methods: [],
+  method: "",
+  comparator: "",
   originIndex: 0,
   off: new Set(),
   groups: [],
@@ -87,9 +110,11 @@ const state = {
   dynamicsRequest: null,
   dynamicsTimeline: [],
   effectome: null,
+  comparisonEffectome: null,
   matrixCell: null,
   matrixEmphasis: null,
   matrixGeometry: null,
+  comparisonGeometry: null,
   plottedPoints: [],
   trajectoryView: "3d",
   zoom: { "3d": defaultZoom, "2d": defaultZoom },
@@ -125,6 +150,14 @@ function origin() {
   return state.worm?.origins[state.originIndex];
 }
 
+function methodQuery(method = state.method) {
+  return method ? { method } : {};
+}
+
+function methodLabel(id) {
+  return state.methods.find((item) => item.id === id)?.label || id;
+}
+
 function cancelForecast() {
   clearTimeout(state.forecastTimer);
   state.forecastRequest?.abort();
@@ -134,19 +167,24 @@ function cancelForecast() {
 function clearForecast(message) {
   ui.model.hidden = true;
   ui.table.hidden = true;
+  ui.comparisonResults.hidden = true;
   ui.table.setAttribute("aria-busy", "true");
   setStatus(message);
 }
 
-function queueForecast() {
+function queueForecast(resetAnalysis = true) {
   cancelForecast();
-  resetDynamics();
+  if (resetAnalysis) resetDynamics();
   const current = origin();
-  if (!current) return;
-  if (state.effectome?.origin !== current.sample) {
+  if (!current || state.wormRequest) return;
+  if (state.effectome?.origin !== current.sample || state.effectome.method !== state.method) {
     state.effectome = null;
     ui.effectomeCell.textContent = "Loading fitted weights…";
   }
+  if (state.comparisonEffectome?.origin !== current.sample
+      || state.comparisonEffectome.method !== state.comparator) state.comparisonEffectome = null;
+  ui.comparisonStatus.hidden = !state.comparator;
+  ui.comparisonStatus.textContent = state.comparator ? "Calculating comparison…" : "";
   drawEffectome();
   clearForecast("Calculating paired forecasts…");
   state.forecastTimer = setTimeout(renderForecast, 100);
@@ -182,12 +220,21 @@ async function renderForecast() {
   const controller = new AbortController();
   state.forecastRequest = controller;
   try {
-    const result = await getJson("/api/intervene", {
+    const params = {
       worm: state.worm.id,
       origin: current.sample,
       off: [...state.off].sort((a, b) => a - b).join(","),
-    }, controller.signal);
+    };
+    const method = state.method;
+    const comparator = state.comparator;
+    const [primary, comparison] = await Promise.allSettled([
+      getJson("/api/intervene", { ...params, ...methodQuery(method) }, controller.signal),
+      comparator ? getJson("/api/intervene", { ...params, ...methodQuery(comparator) }, controller.signal) : null,
+    ]);
     if (state.forecastRequest !== controller) return;
+    if (primary.status === "rejected") throw primary.reason;
+    const result = primary.value;
+    const compared = comparison.status === "fulfilled" ? comparison.value : null;
     const rows = result.motifs.map((motif, i) => {
       const row = element("tr");
       const name = element("th", motif);
@@ -201,11 +248,14 @@ async function renderForecast() {
       return row;
     });
     ui.probabilities.replaceChildren(...rows);
-    ui.model.textContent = result.model === "local" ? "Trailing local fit" : "Pooled fit";
+    ui.model.textContent = [
+      result.method_label || methodLabel(method), fitName(result),
+    ].filter(Boolean).join(" · ");
     ui.model.hidden = false;
-    if (state.effectome?.origin !== result.origin) {
-      showEffectome(result);
-    }
+    showEffectome(result, compared);
+    if (compared) renderComparison(result, compared);
+    else if (comparison.status === "rejected") ui.comparisonStatus.textContent = comparison.reason.message;
+    else ui.comparisonStatus.hidden = true;
     const links = result.removed_edges === 1 ? "edge" : "edges";
     setStatus(result.off.length
       ? `${result.removed_edges} outgoing ${links} removed in the joint simulation`
@@ -217,6 +267,7 @@ async function renderForecast() {
     if (state.forecastRequest === controller && !controller.signal.aborted) {
       setStatus(error.message, true);
       ui.table.setAttribute("aria-busy", "false");
+      ui.comparisonStatus.hidden = true;
       if (!state.effectome) ui.effectomeCell.textContent = "Fitted weights unavailable.";
     }
   }
@@ -240,7 +291,7 @@ function resetDynamics() {
   const current = origin();
   const count = state.off.size;
   ui.dynamicsMotif.disabled = ui.dynamicsExploratory.disabled = !current;
-  ui.dynamicsRun.disabled = !current || !count || ui.dynamicsMotif.value === "";
+  ui.dynamicsRun.disabled = !current || Boolean(state.wormRequest) || !count || ui.dynamicsMotif.value === "";
   ui.dynamicsContext.textContent = current
     ? `Starting motif ${state.worm.motifs[current.observed_motif]} · ${count} ${count === 1 ? "neuron" : "neurons"} off`
     : "";
@@ -446,6 +497,7 @@ async function runDynamics(event) {
       off: [...state.off].sort((a, b) => a - b).join(","),
       motif: ui.dynamicsMotif.value,
       exploratory: ui.dynamicsExploratory.checked ? "1" : "0",
+      ...methodQuery(),
     }, controller.signal);
     if (state.dynamicsRequest === controller) renderDynamics(result);
   } catch (error) {
@@ -602,21 +654,73 @@ function renderLegend() {
   ui.legend.replaceChildren(...markers);
 }
 
-function showEffectome(result) {
+function fitName(result) {
+  return result.model === "local" ? "Trailing local fit" : "Pooled fit";
+}
+
+function showEffectome(result, compared) {
   const n = state.worm.neurons.length;
-  const weights = new Map();
-  const magnitudes = [];
-  for (const [row, column, weight] of result.effectome) {
-    weights.set(row * n + column, weight);
-    if (weight !== 0) magnitudes.push(Math.abs(weight));
-  }
-  magnitudes.sort((a, b) => a - b);
+  const toFit = (payload, method) => ({
+    origin: payload.origin,
+    method,
+    label: payload.method_label || methodLabel(method),
+    model: fitName(payload),
+    edges: payload.effectome,
+    weights: new Map(payload.effectome.map(([row, column, weight]) => [row * n + column, weight])),
+  });
+  state.effectome = toFit(result, state.method);
+  state.comparisonEffectome = compared ? toFit(compared, state.comparator) : null;
+  const magnitudes = [...result.effectome, ...(compared?.effectome ?? [])]
+    .map(([, , weight]) => Math.abs(weight)).filter((weight) => weight !== 0).sort((a, b) => a - b);
   const limit = magnitudes[Math.ceil(0.9 * magnitudes.length) - 1] ?? 0;
-  state.effectome = { origin: result.origin, edges: result.effectome, weights, limit };
-  ui.effectomeFit.textContent = ui.model.textContent;
+  state.effectome.limit = limit;
+  if (state.comparisonEffectome) state.comparisonEffectome.limit = limit;
+  ui.effectomeFit.textContent = compared ? "Shared color scale" : ui.model.textContent;
   ui.effectomeNegative.textContent = formatWeight(-limit);
   ui.effectomePositive.textContent = formatWeight(limit);
   drawEffectome();
+}
+
+function comparisonProbabilityCell(result, index) {
+  const allOn = analysisProbability(result.factual[index]);
+  const off = analysisProbability(result.disconnected[index]);
+  const cell = differenceCell(result.delta_pp[index]);
+  cell.append(element("span", `${allOn} → ${off}`, "hint"));
+  return cell;
+}
+
+function renderComparison(primary, compared) {
+  ui.comparisonStatus.hidden = true;
+  const { effectome, comparisonEffectome } = state;
+  const shared = [...effectome.weights.keys()]
+    .filter((edge) => comparisonEffectome.weights.has(edge)).length;
+  const union = effectome.weights.size + comparisonEffectome.weights.size - shared;
+  const overlap = union
+    ? `${shared} shared directed edges out of ${union} · ${(100 * shared / union).toFixed(1)}% overlap`
+    : "Both supports are empty";
+  ui.comparisonSummary.textContent =
+    `${overlap} · Outgoing edges removed ${primary.removed_edges} vs ${compared.removed_edges}`;
+  const brierText = [
+    [effectome.label, primary.brier?.selected],
+    [comparisonEffectome.label, compared.brier?.selected],
+  ].filter(([, score]) => Number.isFinite(score)).map(([label, score]) => `${label} ${score.toFixed(3)}`);
+  if (brierText.length && Number.isFinite(primary.brier?.training_prevalence)) {
+    brierText.push(`training prevalence ${primary.brier.training_prevalence.toFixed(3)}`);
+  }
+  ui.comparisonScores.textContent = brierText.length ? `Held-out Brier · ${brierText.join(" · ")}` : "";
+  ui.primaryEffectLabel.textContent = effectome.label;
+  ui.comparisonEffectLabel.textContent = comparisonEffectome.label;
+  ui.comparisonEffects.replaceChildren(...primary.motifs.map((motif, index) => {
+    const row = element("tr");
+    const name = element("th", motif);
+    name.scope = "row";
+    row.append(
+      name, comparisonProbabilityCell(primary, index), comparisonProbabilityCell(compared, index),
+      differenceCell(compared.delta_pp[index] - primary.delta_pp[index]),
+    );
+    return row;
+  }));
+  ui.comparisonResults.hidden = false;
 }
 
 function formatWeight(weight) {
@@ -632,43 +736,58 @@ function describeEffectomeCell() {
   const [row, column] = state.matrixCell;
   const neurons = state.worm.neurons;
   const label = ({ id, name, raw_name }) => [name || raw_name, `ROI ${id}`].filter(Boolean).join(" · ");
-  const weight = state.effectome.weights.get(row * neurons.length + column);
   const connection = `${label(neurons[row])} → ${label(neurons[column])}`;
-  let detail = "Outside fitted support";
   if (row === column) {
-    detail = "Self-history is fitted separately";
-  } else if (weight !== undefined) {
-    detail = `Fitted weight ${formatWeight(weight)}`;
-    if (state.off.has(neurons[row].id)) detail += " · 0 in this intervention";
+    ui.effectomeCell.textContent = `${connection} · Self-history is fitted separately`;
+    return;
   }
-  ui.effectomeCell.textContent = `${connection} · ${detail}`;
+  const describe = (fit) => {
+    const weight = fit.weights.get(row * neurons.length + column);
+    if (weight === undefined) return "Outside fitted support";
+    const disabled = state.off.has(neurons[row].id) ? " (0 in this intervention)" : "";
+    return `Fitted weight ${formatWeight(weight)}${disabled}`;
+  };
+  const comparison = state.comparisonEffectome;
+  ui.effectomeCell.textContent = comparison
+    ? `${connection} · ${state.effectome.label} ${describe(state.effectome)} · ${comparison.label} ${describe(comparison)}`
+    : `${connection} · ${describe(state.effectome)}`;
 }
 
 function drawEffectome() {
   const fit = state.effectome;
+  const compared = state.comparisonEffectome;
   ui.effectomeFit.hidden = ui.effectomeLegend.hidden = !fit;
   ui.effectomeEmphasis.hidden = !fit || state.matrixEmphasis === null;
   ui.effectomeZoom.disabled = !fit;
   ui.effectomeReset.disabled = !fit || ui.effectomeZoom.value === "1";
-  state.matrixGeometry = null;
-  const canvas = ui.effectomeCanvas;
+  ui.effectomeName.hidden = ui.comparisonMatrixPane.hidden = !compared;
+  ui.matrixLayout.classList.toggle("comparing", Boolean(compared));
+  if (compared) {
+    ui.effectomeName.textContent = `${fit.label} · ${fit.model}`;
+    ui.comparisonMatrixName.textContent = `${compared.label} · ${compared.model}`;
+  }
+  state.matrixGeometry = drawMatrix(ui.effectomeCanvas, fit);
+  state.comparisonGeometry = compared ? drawMatrix(ui.comparisonCanvas, compared) : null;
+  if (fit) describeEffectomeCell();
+}
+
+function drawMatrix(canvas, fit) {
   const size = canvas.getBoundingClientRect().width;
-  if (!size) return;
+  if (!size) return null;
   const ratio = Math.min(window.devicePixelRatio || 1, 2048 / size);
   const pixels = Math.round(size * ratio);
   if (canvas.width !== pixels || canvas.height !== pixels) canvas.width = canvas.height = pixels;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return null;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, size, size);
-  if (!fit) return;
+  if (!fit) return null;
 
   const { neurons } = state.worm;
   const n = neurons.length;
   const left = 56, top = 50, side = size - 67;
-  if (side <= 0) return;
+  if (side <= 0) return null;
   const cell = side / n;
-  state.matrixGeometry = { left, top, cell };
   const off = neurons.map((neuron) => state.off.has(neuron.id));
   ctx.fillStyle = "#f4f7f5";
   ctx.fillRect(left, top, side, side);
@@ -721,7 +840,7 @@ function drawEffectome() {
     ctx.lineWidth = 1.6;
     ctx.strokeRect(left + column * cell, top + row * cell, cell, cell);
   }
-  describeEffectomeCell();
+  return { left, top, cell };
 }
 
 function inspectEffectomeCell(row, column) {
@@ -733,9 +852,10 @@ function inspectEffectomeCell(row, column) {
 }
 
 function inspectEffectomePointer(event) {
-  if (!state.matrixGeometry) return;
-  const { left, top, cell } = state.matrixGeometry;
-  const rect = ui.effectomeCanvas.getBoundingClientRect();
+  const geometry = event.currentTarget === ui.comparisonCanvas ? state.comparisonGeometry : state.matrixGeometry;
+  if (!geometry) return;
+  const { left, top, cell } = geometry;
+  const rect = event.currentTarget.getBoundingClientRect();
   inspectEffectomeCell(
     Math.floor((event.clientY - rect.top - top) / cell),
     Math.floor((event.clientX - rect.left - left) / cell),
@@ -743,13 +863,17 @@ function inspectEffectomePointer(event) {
 }
 
 function revealEffectomeCell() {
-  if (!state.matrixCell || !state.matrixGeometry) return;
+  if (!state.matrixCell) return;
   const [row, column] = state.matrixCell;
-  const { left, top, cell } = state.matrixGeometry;
-  const viewport = ui.effectomeViewport;
   const reveal = (point, scroll, span) => Math.max(point - span + 12, Math.min(point - 12, scroll));
-  viewport.scrollLeft = reveal(left + (column + 0.5) * cell, viewport.scrollLeft, viewport.clientWidth);
-  viewport.scrollTop = reveal(top + (row + 0.5) * cell, viewport.scrollTop, viewport.clientHeight);
+  for (const [viewport, geometry] of [
+    [ui.effectomeViewport, state.matrixGeometry], [ui.comparisonViewport, state.comparisonGeometry],
+  ]) {
+    if (!geometry) continue;
+    const { left, top, cell } = geometry;
+    viewport.scrollLeft = reveal(left + (column + 0.5) * cell, viewport.scrollLeft, viewport.clientWidth);
+    viewport.scrollTop = reveal(top + (row + 0.5) * cell, viewport.scrollTop, viewport.clientHeight);
+  }
 }
 
 function emphasizeEffectomeSource(roi, label) {
@@ -767,9 +891,12 @@ function emphasizeEffectomeSource(roi, label) {
 
 function setEffectomeZoom(value) {
   ui.effectomeZoom.value = value;
-  ui.effectomeCanvas.dataset.zoom = value;
+  ui.effectomeCanvas.dataset.zoom = ui.comparisonCanvas.dataset.zoom = value;
   drawEffectome();
-  if (value === "1") ui.effectomeViewport.scrollTo(0, 0);
+  if (value === "1") {
+    ui.effectomeViewport.scrollTo(0, 0);
+    ui.comparisonViewport.scrollTo(0, 0);
+  }
   else revealEffectomeCell();
 }
 
@@ -1026,6 +1153,104 @@ function pickOrigin(event) {
   if (winner >= 0) updateOrigin(winner);
 }
 
+function methodKey(id) {
+  return `effectome:connectivity-methods:${JSON.stringify([state.run.run_id, String(id)])}`;
+}
+
+function persistMethods() {
+  try {
+    localStorage.setItem(methodKey(state.worm.id), JSON.stringify([state.method, state.comparator]));
+  } catch {
+    // Both selections remain available for the current page.
+  }
+}
+
+function renderMethodOptions() {
+  const options = state.methods.map(({ id, label }) => new Option(label, id));
+  const otherOptions = state.methods.filter(({ id }) => id !== state.method);
+  ui.method.replaceChildren(...options);
+  ui.method.value = state.method;
+  ui.compareMethod.replaceChildren(
+    new Option("None", ""), ...otherOptions.map(({ id, label }) => new Option(label, id)),
+  );
+  ui.compareMethod.value = state.comparator;
+  const waiting = !state.worm || Boolean(state.wormRequest);
+  ui.method.disabled = waiting || options.length < 2;
+  ui.compareMethod.disabled = waiting || otherOptions.length === 0;
+}
+
+function configureMethods(id) {
+  const entry = state.run.worms.find((worm) => String(worm.id) === String(id));
+  state.methods = entry?.methods ?? [];
+  const unavailable = entry?.unavailable_methods ?? [];
+  const ids = state.methods.map((method) => method.id);
+  let saved = [];
+  try {
+    const stored = JSON.parse(localStorage.getItem(methodKey(id)) ?? "null");
+    if (Array.isArray(stored)) saved = stored;
+  } catch {
+    // Fall back to the default pair when browser storage is unavailable.
+  }
+  const preferred = ids.includes("fast_cgc") ? "fast_cgc" : (ids[0] ?? "");
+  state.method = ids.includes(saved[0]) ? saved[0] : preferred;
+  const defaultComparator = ids.find((method) => method !== state.method) ?? "";
+  state.comparator = saved[1] === "" || (ids.includes(saved[1]) && saved[1] !== state.method)
+    ? saved[1] : defaultComparator;
+  ui.methodControls.hidden = !ids.length && !unavailable.length;
+  ui.matrixLink.textContent = ids.length > 1 ? "Compare connectivity matrices" : "View connectivity matrix";
+  ui.methodStatus.textContent = "";
+  ui.unavailableMethods.hidden = !unavailable.length;
+  ui.unavailableMethods.open = false;
+  ui.unavailableMethodList.replaceChildren(...unavailable.map(({ id, label, reason }) =>
+    element("li", `${label || id} · ${reason}`)));
+  renderMethodOptions();
+}
+
+async function changeMethod() {
+  const requested = ui.method.value;
+  const previous = state.method;
+  if (!state.worm || requested === previous) return;
+  cancelForecast();
+  state.wormRequest?.abort();
+  const controller = new AbortController();
+  state.wormRequest = controller;
+  ui.method.disabled = ui.compareMethod.disabled = true;
+  ui.comparisonStatus.hidden = true;
+  state.effectome = state.comparisonEffectome = null;
+  state.matrixEmphasis = null;
+  ui.effectomeCell.textContent = "Loading fitted weights…";
+  drawEffectome();
+  resetDynamics();
+  clearForecast(`Loading ${methodLabel(requested)}…`);
+  ui.methodStatus.textContent = "";
+  try {
+    const data = await getJson("/api/worm", { worm: state.worm.id, ...methodQuery(requested) }, controller.signal);
+    if (state.wormRequest !== controller) return;
+    const sample = origin()?.sample;
+    const position = data.origins.findIndex((entry) => entry.sample === sample);
+    if (position < 0 || data.neurons.some((entry, index) => entry.id !== state.worm.neurons[index]?.id)
+        || data.neurons.length !== state.worm.neurons.length) {
+      throw new Error("The selected method uses a different ROI order or forecast grid.");
+    }
+    state.worm = data;
+    state.originIndex = position;
+    state.method = requested;
+    if (state.comparator === requested) state.comparator = previous;
+    renderNeurons();
+    persistMethods();
+  } catch (error) {
+    if (state.wormRequest === controller && !controller.signal.aborted) {
+      ui.methodStatus.textContent = error.message;
+    }
+  } finally {
+    if (state.wormRequest === controller) {
+      state.wormRequest = null;
+      renderMethodOptions();
+      updateOrigin(state.originIndex);
+    }
+  }
+}
+
 async function loadWorm(id) {
   cancelForecast();
   state.wormRequest?.abort();
@@ -1034,7 +1259,10 @@ async function loadWorm(id) {
   state.worm = null;
   state.originIndex = 0;
   state.effectome = null;
+  state.comparisonEffectome = null;
   state.matrixCell = null;
+  ui.comparisonStatus.hidden = true;
+  configureMethods(id);
   ui.dynamicsMotif.replaceChildren(new Option("Choose a motif", ""));
   ui.dynamicsExploratory.checked = false;
   resetDynamics();
@@ -1053,9 +1281,11 @@ async function loadWorm(id) {
   drawTrajectory();
   clearForecast("Loading worm…");
   try {
-    const worm = await getJson("/api/worm", { worm: id }, controller.signal);
+    const worm = await getJson("/api/worm", { worm: id, ...methodQuery() }, controller.signal);
     if (state.wormRequest !== controller) return;
+    state.wormRequest = null;
     state.worm = worm;
+    renderMethodOptions();
     state.groups = loadGroups();
     ui.dynamicsMotif.append(...worm.motifs.map((motif, index) => new Option(motif, index)));
     ui.origin.disabled = ui.search.disabled = ui.linkedOnly.disabled = false;
@@ -1067,6 +1297,7 @@ async function loadWorm(id) {
     updateOrigin(0);
   } catch (error) {
     if (state.wormRequest === controller && !controller.signal.aborted) {
+      state.wormRequest = null;
       ui.originLabel.textContent = "Origins unavailable";
       setStatus(error.message, true);
       ui.effectomeCell.textContent = "Fitted weights unavailable.";
@@ -1091,6 +1322,12 @@ async function initialize() {
 }
 
 ui.worm.addEventListener("change", () => loadWorm(ui.worm.value));
+ui.method.addEventListener("change", changeMethod);
+ui.compareMethod.addEventListener("change", () => {
+  state.comparator = ui.compareMethod.value;
+  persistMethods();
+  queueForecast(false);
+});
 ui.origin.addEventListener("input", () => updateOrigin(Number(ui.origin.value)));
 ui.previous.addEventListener("click", () => updateOrigin(state.originIndex - 1));
 ui.next.addEventListener("click", () => updateOrigin(state.originIndex + 1));
@@ -1110,22 +1347,25 @@ ui.dynamicsLead.addEventListener("input", () => selectDynamicsLead(Number(ui.dyn
 ui.dynamicsCanvas.addEventListener("click", pickDynamicsLead);
 ui.effectomeZoom.addEventListener("change", () => setEffectomeZoom(ui.effectomeZoom.value));
 ui.effectomeReset.addEventListener("click", () => setEffectomeZoom("1"));
-ui.effectomeCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerType !== "touch") inspectEffectomePointer(event);
-});
-ui.effectomeCanvas.addEventListener("click", inspectEffectomePointer);
-ui.effectomeCanvas.addEventListener("keydown", (event) => {
-  if (!state.matrixGeometry) return;
-  const direction = {
-    ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
-  }[event.key];
-  if (!direction) return;
-  event.preventDefault();
-  const [row, column] = state.matrixCell ?? [0, 0];
-  const clamp = (index) => Math.max(0, Math.min(state.worm.neurons.length - 1, index));
-  inspectEffectomeCell(clamp(row + direction[0]), clamp(column + direction[1]));
-  revealEffectomeCell();
-});
+for (const canvas of [ui.effectomeCanvas, ui.comparisonCanvas]) {
+  canvas.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch") inspectEffectomePointer(event);
+  });
+  canvas.addEventListener("click", inspectEffectomePointer);
+  canvas.addEventListener("keydown", (event) => {
+    const geometry = canvas === ui.comparisonCanvas ? state.comparisonGeometry : state.matrixGeometry;
+    if (!geometry) return;
+    const direction = {
+      ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
+    }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const [row, column] = state.matrixCell ?? [0, 0];
+    const clamp = (index) => Math.max(0, Math.min(state.worm.neurons.length - 1, index));
+    inspectEffectomeCell(clamp(row + direction[0]), clamp(column + direction[1]));
+    revealEffectomeCell();
+  });
+}
 ui.view3d.addEventListener("click", () => setTrajectoryView("3d"));
 ui.view2d.addEventListener("click", () => setTrajectoryView("2d"));
 ui.zoomOut.addEventListener("click", () => zoomTrajectory(1 / zoomStep));
@@ -1153,7 +1393,9 @@ ui.canvas.addEventListener("keydown", (event) => {
 });
 if ("ResizeObserver" in window) {
   new ResizeObserver(drawTrajectory).observe(ui.canvas);
-  new ResizeObserver(drawEffectome).observe(ui.effectomeViewport);
+  const matrixObserver = new ResizeObserver(drawEffectome);
+  matrixObserver.observe(ui.effectomeViewport);
+  matrixObserver.observe(ui.comparisonViewport);
   new ResizeObserver(drawDynamicsTimeline).observe(ui.dynamicsCanvas);
 } else {
   window.addEventListener("resize", drawTrajectory);

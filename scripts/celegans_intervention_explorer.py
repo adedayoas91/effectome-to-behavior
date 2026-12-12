@@ -22,16 +22,18 @@ from effectome.data_module.schema import NeuralRecording
 from effectome.experiments.behavior_rollout_timing_kernels import fit_timing_mechanisms, timing_forecasts
 from effectome.experiments.celegans_motif_readout import MotifReadout
 from effectome.experiments.celegans_rollout_data import WormPlan
-from effectome.experiments.manifold_validation import _verify_artifacts
 from effectome.experiments.structural_mechanism import AdditiveMechanism, MechanismRolloutConfig
 from effectome.workflows.celegans_rollout import (
+    METHOD_LABELS,
     PREFLIGHT,
     _collect_worm,
     _histories,
     _probabilities,
     _protocol,
     _read,
+    _read_forecast,
     _rollout_config,
+    completed_methods,
 )
 from effectome.workflows.resume import content_fingerprint
 from scripts.paired_motif_dynamics import decoded_paths, motif_summary
@@ -89,6 +91,7 @@ class WormReplay:
     config: MechanismRolloutConfig
     selected: np.ndarray
     saved_probabilities: np.ndarray
+    brier: dict[str, float] | None = None
 
     @classmethod
     def from_case(
@@ -119,8 +122,17 @@ class WormReplay:
             raise ValueError("The forecast artifact has invalid training scales.")
         neural = (recording.traces.T.astype(float) - mean) / scale
         saved = _probabilities(case["forecasts"]["selected"], (len(plan.origins), readout.n_classes))
+        brier = None
+        if "actual_occupancy" in case and "training_prevalence" in case["forecasts"]:
+            observed = _probabilities(case["actual_occupancy"], saved.shape)
+            prevalence = _probabilities(case["forecasts"]["training_prevalence"], saved.shape)
+            brier = {
+                "selected": float(np.square(saved - observed).sum(axis=1).mean()),
+                "training_prevalence": float(np.square(prevalence - observed).sum(axis=1).mean()),
+            }
         return cls(
-            recording, plan, neural, readout, AdditiveMechanism(**case["pooled_fit"]), config, selected, saved
+            recording, plan, neural, readout, AdditiveMechanism(**case["pooled_fit"]),
+            config, selected, saved, brier,
         )
 
     @property
@@ -213,44 +225,74 @@ class Explorer:
         self.run_root = run_root
         self.preflight = _load_replay_preflight(repo, run_root)
         self.settings = self.preflight["protocol"]["settings"]
-        self.inventory = {
-            item["worm_index"]: item
-            for item in self.preflight["worms"]
-            if (run_root / f"worm-{item['worm_index']}" / "forecasts.json").is_file()
-        }
+        self.inventory: dict[int, dict[str, Any]] = {}
+        self.methods: dict[int, tuple[str | None, ...]] = {}
+        self.unavailable_methods: dict[int, list[dict[str, str]]] = {}
+        for item in self.preflight["worms"]:
+            index = item["worm_index"]
+            folder = run_root / f"worm-{index}"
+            available = completed_methods(folder, self.preflight)
+            if available:
+                self.inventory[index] = item
+                self.methods[index] = available
+                report_path = folder / "methods.json"
+                if report_path.is_file():
+                    report = _read(report_path, "01_fit_and_forecast.ipynb")
+                    if report["signature"] != self.preflight["signature"]:
+                        raise ValueError(f"Worm {index} estimator report belongs to a different preflight.")
+                    self.unavailable_methods[index] = [
+                        {"id": row["method"], "label": METHOD_LABELS[row["method"]], "reason": row["reason"]}
+                        for row in report["methods"]
+                        if row["status"] == "unavailable" and row["method"] not in available
+                    ]
         if not self.inventory:
             raise FileNotFoundError(
                 f"No completed forecasts in {run_root}. Run 01_fit_and_forecast.ipynb first."
             )
-        self._worm = lru_cache(maxsize=5)(self._load_worm)
+        self._recording = lru_cache(maxsize=5)(self._load_recording)
+        self._worm = lru_cache(maxsize=10)(self._load_worm)
         self._factual = lru_cache(maxsize=32)(self._replay_selected)
         self._lead_validation = lru_cache(maxsize=5)(self._validate_leads)
 
     def describe(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_root.name,
-            "worms": [
-                {"id": index, "label": entry["recording_id"]} for index, entry in self.inventory.items()
-            ],
-        }
+        worms = []
+        for index, inventory in self.inventory.items():
+            entry: dict[str, Any] = {"id": index, "label": inventory["recording_id"]}
+            if self.methods[index] != (None,):
+                entry["methods"] = [
+                    {"id": method, "label": METHOD_LABELS[method]}
+                    for method in self.methods[index] if method is not None
+                ]
+                entry["unavailable_methods"] = self.unavailable_methods.get(index, [])
+            worms.append(entry)
+        return {"run_id": self.run_root.name, "worms": worms}
 
-    def _load_worm(self, index: int) -> WormReplay:
-        inventory = self.inventory.get(index)
-        if inventory is None:
+    def _select_method(self, index: int, method: str | None) -> str | None:
+        available = self.methods.get(index)
+        if not available:
             raise ValueError("Choose a worm with completed forecasts in this run.")
+        if method is None:
+            return "fast_cgc" if "fast_cgc" in available else available[0]
+        if method not in available:
+            raise ValueError(f"Estimator {method} is unavailable for worm {index}.")
+        return method
+
+    def _load_recording(self, index: int) -> tuple[NeuralRecording, WormPlan]:
+        return _collect_worm(self.repo, self.inventory[index], self.preflight)
+
+    def _load_worm(self, index: int, method: str | None) -> WormReplay:
         folder = self.run_root / f"worm-{index}"
-        case = _read(folder / "forecasts.json", "01_fit_and_forecast.ipynb")
-        if case["signature"] != content_fingerprint((self.preflight["signature"], inventory)):
-            raise ValueError(f"Worm {index} forecasts belong to a different preflight.")
-        _verify_artifacts(folder, case["artifacts"])
-        recording, plan = _collect_worm(self.repo, inventory, self.preflight)
+        case = _read_forecast(folder, self.preflight, self.inventory[index], method)
+        recording, plan = self._recording(index)
         return WormReplay.from_case(recording, plan, _rollout_config(plan, self.settings, index), case)
 
-    def worm(self, index: int) -> dict[str, Any]:
-        return self._worm(index).metadata(index)
+    def worm(self, index: int, method: str | None = None) -> dict[str, Any]:
+        return self._worm(index, self._select_method(index, method)).metadata(index)
 
-    def _replay_selected(self, index: int, position: int) -> tuple[AdditiveMechanism, np.ndarray]:
-        worm = self._worm(index)
+    def _replay_selected(
+        self, index: int, position: int, method: str | None,
+    ) -> tuple[AdditiveMechanism, np.ndarray]:
+        worm = self._worm(index, method)
         model = worm.model_at(position, self.settings["rollout"]["ridge_alpha"])
         factual = worm.forecast(model, int(worm.plan.origins[position]))
         if not np.allclose(factual, worm.saved_probabilities[position], rtol=0, atol=1e-10):
@@ -258,12 +300,12 @@ class Explorer:
         return model, factual
 
     def _selection(
-        self, index: int, origin: int, off: Sequence[int]
+        self, index: int, origin: int, off: Sequence[int], method: str | None,
     ) -> tuple[WormReplay, int, tuple[int, ...], tuple[int, ...]]:
         if isinstance(origin, bool) or not isinstance(origin, Integral):
             raise ValueError("Choose an integer forecast origin from the held-out grid.")
         origin = int(origin)
-        worm = self._worm(index)
+        worm = self._worm(index, method)
         origins = worm.plan.origins
         position = int(np.searchsorted(origins, origin))
         if position == len(origins) or origins[position] != origin:
@@ -276,10 +318,13 @@ class Explorer:
         removed = tuple(lookup[roi] for roi in selected_ids)
         return worm, position, selected_ids, removed
 
-    def intervene(self, index: int, origin: int, off: Sequence[int]) -> dict[str, Any]:
-        worm, position, selected_ids, removed = self._selection(index, origin, off)
+    def intervene(
+        self, index: int, origin: int, off: Sequence[int], *, method: str | None = None,
+    ) -> dict[str, Any]:
+        method = self._select_method(index, method)
+        worm, position, selected_ids, removed = self._selection(index, origin, off, method)
         origin = int(worm.plan.origins[position])
-        model, factual = self._factual(index, position)
+        model, factual = self._factual(index, position, method)
         disconnected = worm.forecast(model, origin, removed) if removed else factual
         sources, targets = np.nonzero(model.support)
         return {
@@ -292,6 +337,9 @@ class Explorer:
             "target_seconds": worm.config.target_length / worm.recording.fps,
             "motifs": worm.motifs,
             "off": list(selected_ids),
+            "method": method,
+            "method_label": METHOD_LABELS[method or "fast_cgc"],
+            "brier": worm.brier,
             "factual": factual.tolist(),
             "disconnected": disconnected.tolist(),
             "delta_pp": (100 * (disconnected - factual)).tolist(),
@@ -312,8 +360,8 @@ class Explorer:
             models = worm.models_at(batch, rollout["ridge_alpha"])
             yield from zip(map(int, batch), models, strict=True)
 
-    def _validate_leads(self, index: int) -> LeadValidation:
-        worm = self._worm(index)
+    def _validate_leads(self, index: int, method: str | None) -> LeadValidation:
+        worm = self._worm(index, method)
         positions = np.arange(len(worm.plan.origins))
         probabilities = np.stack([
             worm.paths(model, position).mean(axis=0) for position, model in self._models(worm, positions)
@@ -360,9 +408,11 @@ class Explorer:
         }
 
     def dynamics(
-        self, index: int, origin: int, off: Sequence[int], motif: int, *, exploratory: bool = False,
+        self, index: int, origin: int, off: Sequence[int], motif: int, *,
+        exploratory: bool = False, method: str | None = None,
     ) -> dict[str, Any]:
-        worm, position, selected_ids, removed = self._selection(index, origin, off)
+        method = self._select_method(index, method)
+        worm, position, selected_ids, removed = self._selection(index, origin, off, method)
         if not selected_ids:
             raise ValueError("Switch off at least one neuron to compare its effect.")
         if isinstance(motif, bool) or not isinstance(motif, Integral) or not 0 <= motif < len(worm.motifs):
@@ -371,7 +421,7 @@ class Explorer:
         origin = int(worm.plan.origins[position])
         starting = int(labels[origin])
         seconds_per_step = 1 / worm.recording.fps
-        validation = self._lead_validation(index)
+        validation = self._lead_validation(index, method)
         steps = worm.config.horizon if exploratory else validation.verified_steps
         result: dict[str, Any] = {
             "worm": index,
@@ -398,7 +448,7 @@ class Explorer:
         if not steps:
             return result
 
-        model, _ = self._factual(index, position)
+        model, _ = self._factual(index, position, method)
         intact = worm.paths(model, position)[:, :steps]
         disconnected = worm.paths(model, position, removed)[:, :steps]
         all_on_summary = motif_summary(
@@ -460,6 +510,15 @@ def _integer_query(query: dict[str, list[str]], name: str) -> int:
     return int(values[0])
 
 
+def _method_query(query: dict[str, list[str]]) -> str | None:
+    values = query.get("method")
+    if values is None:
+        return None
+    if len(values) != 1 or values[0] not in METHOD_LABELS:
+        raise ValueError("Choose one estimator from the available methods.")
+    return values[0]
+
+
 def _off_query(query: dict[str, list[str]]) -> tuple[int, ...]:
     values = query.get("off", [""])
     if len(values) != 1:
@@ -510,22 +569,26 @@ def handler_for(explorer: Explorer) -> type[BaseHTTPRequestHandler]:
                 elif request.path == "/api/run":
                     self._json(HTTPStatus.OK, explorer.describe())
                 elif request.path == "/api/worm":
-                    query = parse_qs(request.query, max_num_fields=3)
-                    self._json(HTTPStatus.OK, explorer.worm(_integer_query(query, "worm")))
+                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=2)
+                    self._json(HTTPStatus.OK, explorer.worm(
+                        _integer_query(query, "worm"), _method_query(query),
+                    ))
                 elif request.path == "/api/intervene":
-                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=3)
+                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=4)
                     payload = explorer.intervene(
-                        _integer_query(query, "worm"), _integer_query(query, "origin"), _off_query(query)
+                        _integer_query(query, "worm"), _integer_query(query, "origin"), _off_query(query),
+                        method=_method_query(query),
                     )
                     self._json(HTTPStatus.OK, payload)
                 elif request.path == "/api/dynamics":
-                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=5)
+                    query = parse_qs(request.query, keep_blank_values=True, max_num_fields=6)
                     exploratory = _integer_query(query, "exploratory")
                     if exploratory not in (0, 1):
                         raise ValueError("Set exploratory to 0 or 1.")
                     self._json(HTTPStatus.OK, explorer.dynamics(
                         _integer_query(query, "worm"), _integer_query(query, "origin"), _off_query(query),
                         _integer_query(query, "motif"), exploratory=bool(exploratory),
+                        method=_method_query(query),
                     ))
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Page not found."})
@@ -554,11 +617,16 @@ def _open_explorer(repo: Path, run_root: Path | None = None) -> Explorer:
 
     root = repo / RUNS
     forecasts = sorted(
-        (path for path in root.glob("*/worm-*/forecasts.json") if path.is_file()),
-        key=lambda path: (path.stat().st_mtime_ns, path.parent.parent.name),
+        (
+            path
+            for pattern in ("*/worm-*/forecasts.json", "*/worm-*/*/forecasts.json")
+            for path in root.glob(pattern)
+            if path.is_file()
+        ),
+        key=lambda path: (path.stat().st_mtime_ns, path.relative_to(root).parts[0]),
         reverse=True,
     )
-    runs = dict.fromkeys(path.parent.parent for path in forecasts)
+    runs = dict.fromkeys(root / path.relative_to(root).parts[0] for path in forecasts)
     failures = []
     for run in runs:
         try:

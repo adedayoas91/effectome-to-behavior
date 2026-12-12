@@ -24,6 +24,21 @@
           <label for="worm">Worm</label>
           <select id="worm" disabled></select>
         </div>
+        <div id="method-controls" hidden>
+          <div class="field">
+            <label for="method">Connectivity method</label>
+            <select id="method" disabled></select>
+          </div>
+          <div class="field">
+            <label for="compare-method">Compare with</label>
+            <select id="compare-method" disabled></select>
+          </div>
+          <p id="method-status" class="hint" role="status"></p>
+          <details id="unavailable-methods" hidden>
+            <summary>Unavailable fits</summary>
+            <ul id="unavailable-method-list"></ul>
+          </details>
+        </div>
         <div class="field origin-field">
           <label for="origin">Forecast origin</label>
           <div class="origin-controls">
@@ -50,7 +65,7 @@
           </label>
           <p id="selection-count" class="selection-count" role="status"></p>
           <ul id="neurons" class="neuron-list" aria-label="Neuron outputs"></ul>
-          <a class="matrix-link" href="#effectome-heading">View connectivity matrix</a>
+          <a id="matrix-link" class="matrix-link" href="#effectome-heading">View connectivity matrix</a>
         </section>
 
         <details id="groups-panel" class="groups">
@@ -218,11 +233,25 @@
               </select>
               <button id="effectome-reset" type="button" disabled>Reset view</button>
             </div>
-            <div id="effectome-viewport" class="matrix-viewport">
-              <canvas id="effectome-matrix" data-zoom="1" tabindex="0" role="img"
-                aria-label="Directed neuron connectivity matrix" aria-describedby="effectome-help effectome-cell">
-                Each cell is one source-to-target connection.
-              </canvas>
+            <div id="matrix-layout" class="matrix-layout">
+              <div class="matrix-pane">
+                <h3 id="effectome-name" hidden></h3>
+                <div id="effectome-viewport" class="matrix-viewport">
+                  <canvas id="effectome-matrix" class="matrix-canvas" data-zoom="1" tabindex="0" role="img"
+                    aria-label="Directed neuron connectivity matrix" aria-describedby="effectome-help effectome-cell">
+                    Each cell is one source-to-target connection.
+                  </canvas>
+                </div>
+              </div>
+              <div id="comparison-matrix-pane" class="matrix-pane" hidden>
+                <h3 id="comparison-matrix-name"></h3>
+                <div id="comparison-matrix-viewport" class="matrix-viewport">
+                  <canvas id="comparison-matrix" class="matrix-canvas" data-zoom="1" tabindex="0" role="img"
+                    aria-label="Comparison connectivity matrix" aria-describedby="effectome-help effectome-cell">
+                    Each cell is one source-to-target connection.
+                  </canvas>
+                </div>
+              </div>
             </div>
             <div id="effectome-legend" class="matrix-legend" hidden>
               <span>Color limits</span>
@@ -233,6 +262,25 @@
             </div>
             <p id="effectome-emphasis" class="hint" hidden></p>
             <p id="effectome-cell" class="hint matrix-cell" role="status">Waiting for a fitted forecast.</p>
+          </div>
+          <p id="comparison-status" class="hint" role="status" hidden></p>
+          <div id="comparison-results" class="comparison-results" hidden>
+            <h3>Effect on motor motifs</h3>
+            <p id="comparison-summary" class="hint"></p>
+            <p id="comparison-scores" class="hint"></p>
+            <p class="hint">All-on and disconnected probabilities appear below each change. The final column shows the comparison change minus the primary change.</p>
+            <table class="comparison-table">
+              <caption class="visually-hidden">Paired disconnection forecasts by method</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Motif</th>
+                  <th id="primary-effect-label" scope="col"></th>
+                  <th id="comparison-effect-label" scope="col"></th>
+                  <th scope="col">Difference in change</th>
+                </tr>
+              </thead>
+              <tbody id="comparison-effects"></tbody>
+            </table>
           </div>
         </section>
 

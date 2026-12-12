@@ -75,8 +75,8 @@ def load_cross_method_profile(
     """Load declared settings, preserving historical eight-lane profiles."""
     from omegaconf import OmegaConf
 
-    if profile not in {"smoke", "development", "csl_sanity"}:
-        raise ValueError("profile must be smoke, development or csl_sanity")
+    if profile not in {"smoke", "development", "csl_sanity", "v2a_csl"}:
+        raise ValueError("profile must be smoke, development, csl_sanity or v2a_csl")
     root = Path(config_root) if config_root else Path(__file__).resolve().parents[3] / "conf"
     values = OmegaConf.to_container(OmegaConf.load(root / "cross_method" / f"{profile}.yaml"), resolve=True)
     required = {"comparison", "connectivity_overrides"}
