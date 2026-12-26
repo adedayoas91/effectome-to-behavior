@@ -233,10 +233,12 @@ DISCONNECT_ROIS = ()
             ),
             code_cell(
                 """\
+import logging
 import os
 from contextlib import contextmanager
 
 import pandas as pd
+from tqdm.auto import tqdm
 
 from effectome.workflows.celegans_rollout import METHOD_LABELS, preflight, run_forecasts, summarize
 
@@ -278,12 +280,34 @@ display(pd.DataFrame([
                 "## 2. Fit and forecast",
                 "",
                 "Each estimator can fit up to two discovery windows concurrently for the current worm.",
+                "The log shows which estimator is running. The bar advances after each fit finishes",
+                "or is reused.",
                 "Rerun this cell to resume and reuse completed estimator fits.",
             ),
             code_cell(
                 """\
-with long_discovery():
-    fits = run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS)
+fit_logger = logging.getLogger("effectome.workflows.celegans_rollout")
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+previous_level, previous_propagate = fit_logger.level, fit_logger.propagate
+fit_logger.addHandler(handler)
+fit_logger.setLevel(logging.INFO)
+fit_logger.propagate = False
+try:
+    with tqdm(total=len(WORM_INDICES) * len(METHOD_LABELS), desc="CSL fits", unit="fit") as progress:
+        def on_fit(row):
+            progress.update()
+            progress.set_postfix(
+                worm=row["worm_index"], method=METHOD_LABELS[row["method"]], status=row["status"],
+            )
+
+        with long_discovery():
+            fits = run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS, on_fit=on_fit)
+finally:
+    fit_logger.removeHandler(handler)
+    fit_logger.setLevel(previous_level)
+    fit_logger.propagate = previous_propagate
+    handler.close()
 display(pd.DataFrame(fits))
 """
             ),

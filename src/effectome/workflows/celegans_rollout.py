@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from math import isfinite
@@ -354,6 +354,7 @@ def _forecast_method(
 
 def _forecast_worm(
     repo: Path, output_root: Path, inventory: dict[str, Any], frozen: dict[str, Any],
+    on_fit: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     index = inventory["worm_index"]
     folder = output_root / f"worm-{index}"
@@ -364,7 +365,12 @@ def _forecast_worm(
         for method in methods
         if forecast_path(folder, method).is_file()
     }
+    for method, result in results.items():
+        logger.info("Worm %s reusing completed %s fit", index, method)
+        if on_fit is not None:
+            on_fit(result)
     if len(results) != len(methods):
+        logger.info("Worm %s loading recording and preparing motif readout", index)
         recording, plan = _collect_worm(repo, inventory, frozen)
         raw = recording.traces.T.astype(float)
         scaler = StandardScaler().fit(raw[plan.readout_stop : plan.training_stop])
@@ -400,6 +406,7 @@ def _forecast_worm(
                         discovery, windows, config, recording.fps, evidence, discovery_signature,
                     )
                 support = votes.mean(axis=0) >= settings["rollout"]["support_frequency"]
+                logger.info("Worm %s %s support ready; fitting forecasts", index, method)
                 results[method] = _forecast_method(
                     path, signature, method, inventory, recording, plan, settings, neural, scaler, readout,
                     support,
@@ -410,19 +417,24 @@ def _forecast_worm(
                 results[method] = {
                     "worm_index": index, "method": method, "status": "unavailable", "reason": reason,
                 }
+            if on_fit is not None:
+                on_fit(results[method])
     rows = [results[method] for method in methods]
     _write_json(folder / "methods.json", {"signature": frozen["signature"], "methods": rows})
     return rows
 
 
-def run_forecasts(repo: Path, output_root: Path, *, workers: int = 1) -> list[dict[str, Any]]:
-    """Fit each estimator on the same within-worm training and forecast grid."""
+def run_forecasts(
+    repo: Path, output_root: Path, *, workers: int = 1,
+    on_fit: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Fit each estimator on the shared grid; report every reused or finished method."""
     frozen = _load_preflight(repo, output_root)
     with _run_lock(output_root), connectivity_window_workers(workers), conventional_gc_runtime():
         return [
             row
             for inventory in frozen["worms"]
-            for row in _forecast_worm(repo, output_root, inventory, frozen)
+            for row in _forecast_worm(repo, output_root, inventory, frozen, on_fit=on_fit)
         ]
 
 

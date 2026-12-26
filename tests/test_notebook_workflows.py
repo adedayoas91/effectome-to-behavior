@@ -123,6 +123,9 @@ def test_long_worm_discovery_notebook_uses_a_separate_run_and_scoped_timing(tmp_
     assert expected == json.loads(WORM_LONG_DISCOVERY.read_text(encoding="utf-8"))
     code = ["".join(cell["source"]) for cell in expected["cells"] if cell["cell_type"] == "code"]
     assert 'RUN_ID = "motif-csl-long-01"' in code[1]
+    assert 'logging.StreamHandler(sys.stdout)' in code[4]
+    assert 'with tqdm(total=len(WORM_INDICES) * len(METHOD_LABELS)' in code[4]
+    assert 'run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS, on_fit=on_fit)' in code[4]
     key = "EFFECTOME_CELEGANS_DISCOVERY_SECONDS"
     monkeypatch.delenv(key, raising=False)
     namespace = {}
@@ -132,6 +135,65 @@ def test_long_worm_discovery_notebook_uses_a_separate_run_and_scoped_timing(tmp_
         assert OmegaConf.load(config).timing.discovery_seconds == 295.0
     assert key not in os.environ
     assert OmegaConf.load(config).timing.discovery_seconds == 102.4
+
+
+def test_long_worm_discovery_fit_cell_displays_logs_and_progress(tmp_path, capsys):
+    import logging
+
+    payload = json.loads(WORM_LONG_DISCOVERY.read_text(encoding="utf-8"))
+    code = ["".join(cell["source"]) for cell in payload["cells"] if cell["cell_type"] == "code"]
+    namespace = {"sys": sys}
+    exec(code[2], namespace)
+
+    class Progress:
+        def __init__(self):
+            self.count = 0
+            self.total = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def update(self):
+            self.count += 1
+
+        def set_postfix(self, **_kwargs):
+            pass
+
+    progress = Progress()
+    methods = {"fast_cgc": "fastC-GC", "pcmci": "PCMCI+"}
+
+    def fake_run_forecasts(_repo, _output_root, *, workers, on_fit):
+        assert workers == 2
+        rows = []
+        for method in methods:
+            logging.getLogger("effectome.workflows.celegans_rollout").info("Worm 0 fitting %s", method)
+            row = {"worm_index": 0, "method": method, "status": "available"}
+            on_fit(row)
+            rows.append(row)
+        return rows
+
+    namespace.update({
+        "REPO": tmp_path,
+        "OUTPUT_ROOT": tmp_path / "run",
+        "WORM_INDICES": (0,),
+        "METHOD_LABELS": methods,
+        "WORKERS": 2,
+        "run_forecasts": fake_run_forecasts,
+        "tqdm": lambda *, total, **_kwargs: setattr(progress, "total", total) or progress,
+        "display": lambda _value: None,
+    })
+    logger = logging.getLogger("effectome.workflows.celegans_rollout")
+    previous_level, previous_propagate, previous_handlers = logger.level, logger.propagate, logger.handlers[:]
+    exec(code[4], namespace)
+
+    assert progress.total == progress.count == 2
+    assert "Worm 0 fitting fast_cgc" in capsys.readouterr().out
+    assert (logger.level, logger.propagate, logger.handlers) == (
+        previous_level, previous_propagate, previous_handlers,
+    )
 
 
 def test_standalone_notebooks_bootstrap_repository_imports():
