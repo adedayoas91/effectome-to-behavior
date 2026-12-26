@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from omegaconf import OmegaConf
 
 import notebooks._shared as shared
@@ -20,7 +21,7 @@ from effectome.data_module.schema import WindowedSegments
 from effectome.dynamics import GraphStateConfig, ProbabilisticStateConfig, TransitionConfig
 from effectome.manifold import ManifoldConfig
 from effectome.utils.io import save_artifact
-from notebooks import _build_celegans_rollout
+from notebooks import _build_celegans_rollout, _build_notebooks
 from notebooks._build_notebooks import (
     DatasetSpec,
     datasetize_cells,
@@ -38,10 +39,14 @@ from notebooks._shared import (
 )
 
 NOTEBOOKS = Path(__file__).resolve().parents[1] / "notebooks"
-V2A_REFERENCE = NOTEBOOKS / "v2a_rsns" / "220119_F2_run11"
 WORM_ROLLOUT = NOTEBOOKS / "c_elegans"
-WORM_LONG_DISCOVERY = NOTEBOOKS / "c_elegans_long_discovery"
+WORM_LONG_DISCOVERY = WORM_ROLLOUT / "00_compare_all_five_estimators.ipynb"
+WORM_VISUALIZATION = WORM_ROLLOUT / "11_visualization" / "manifold_trajectory_3d.ipynb"
 V2A_ROLLOUT = NOTEBOOKS / "v2a_rsns"
+STANDALONE_NOTEBOOKS = (
+    NOTEBOOKS.parent / "synthetic" / "10_validation" / "state_calibration.ipynb",
+    WORM_VISUALIZATION,
+)
 LEGACY_WORM_SPEC = DatasetSpec(
     slug="c_elegans",
     label="C. elegans",
@@ -72,40 +77,13 @@ def _subset_windows(windows, n_windows: int = 6) -> WindowedSegments:
     )
 
 
-def test_method_notebook_files_are_flattened():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
-    methods = {
-        "cgc",
-        "cgc_star",
-        "correlation_partial",
-        "sparse_var",
-        "windowed_sparse_var",
-        "switching_var",
-        "tvvar_smooth",
-        "tvvar_fused",
-    }
-    expected_by_stage = {
-        "01_effectomes": {f"{method}.ipynb" for method in methods},
-        "02_clustering": {f"{method}.ipynb" for method in methods},
-        "03_probabilistic_states": {f"{method}.ipynb" for method in methods},
-        "04_communities": {f"{method}.ipynb" for method in methods},
-        "05_manifolds": {f"{method}.ipynb" for method in methods},
-        "06_linking": {f"{method}.ipynb" for method in methods},
-        "07_counterfactuals": {
-            f"{method}.ipynb" for method in methods - {"correlation_partial"}
-        },
-    }
-    dataset_directories = [
-        root / "v2a_rsns" / "220119_F2_run11",
-        root / "v2a_rsns" / "220127_F4_run2",
-    ]
-    for directory in dataset_directories:
-        assert (directory / "00_preprocessing" / "preprocess.ipynb").is_file()
-        assert (directory / "08_evaluation" / "primary_m0_m1.ipynb").is_file()
-        for stage, expected_names in expected_by_stage.items():
-            stage_directory = directory / stage
-            assert {path.name for path in stage_directory.glob("*.ipynb")} == expected_names
-            assert not any(path.is_dir() for path in stage_directory.iterdir())
+@pytest.fixture(scope="module")
+def legacy_v2a_templates(tmp_path_factory):
+    root = tmp_path_factory.mktemp("legacy-notebook-templates")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(_build_notebooks, "ROOT", root)
+        _build_notebooks.main()
+    return root / "v2a_rsns"
 
 
 def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkeypatch):
@@ -114,8 +92,11 @@ def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkey
         "01_fit_and_forecast.ipynb": "run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS)",
         "02_score_and_disconnections.ipynb": "summarize(REPO, OUTPUT_ROOT, disconnect_rois=DISCONNECT_ROIS)",
     }
-    paths = sorted(WORM_ROLLOUT.rglob("*.ipynb"))
-    assert paths == [WORM_ROLLOUT / name for name in expected_workflow]
+    paths = [WORM_ROLLOUT / name for name in expected_workflow]
+    assert sorted(WORM_ROLLOUT.rglob("*.ipynb")) == sorted([*paths, WORM_LONG_DISCOVERY, WORM_VISUALIZATION])
+    assert sorted(
+        path.name for path in WORM_ROLLOUT.iterdir() if path.is_dir() and not path.name.startswith(".")
+    ) == ["10_validation", "11_visualization"]
     monkeypatch.setattr(_build_celegans_rollout, "ROOT", tmp_path)
     _build_celegans_rollout.main()
     for path in paths:
@@ -139,7 +120,7 @@ def test_long_worm_discovery_notebook_uses_a_separate_run_and_scoped_timing(tmp_
     name = "00_compare_all_five_estimators.ipynb"
     _build_celegans_rollout.write_long_discovery_notebook(tmp_path)
     expected = json.loads((tmp_path / name).read_text(encoding="utf-8"))
-    assert expected == json.loads((WORM_LONG_DISCOVERY / name).read_text(encoding="utf-8"))
+    assert expected == json.loads(WORM_LONG_DISCOVERY.read_text(encoding="utf-8"))
     code = ["".join(cell["source"]) for cell in expected["cells"] if cell["cell_type"] == "code"]
     assert 'RUN_ID = "motif-csl-long-01"' in code[1]
     key = "EFFECTOME_CELEGANS_DISCOVERY_SECONDS"
@@ -153,17 +134,8 @@ def test_long_worm_discovery_notebook_uses_a_separate_run_and_scoped_timing(tmp_
     assert OmegaConf.load(config).timing.discovery_seconds == 102.4
 
 
-def _legacy_executable_notebooks():
-    return (
-        path
-        for path in sorted(NOTEBOOKS.rglob("*.ipynb"))
-        if path.parent not in (WORM_ROLLOUT, WORM_LONG_DISCOVERY, V2A_ROLLOUT)
-        and path.relative_to(NOTEBOOKS).parts[-2:] != ("09_cross_method", "shared_transitions.ipynb")
-    )
-
-
-def test_legacy_notebooks_bootstrap_repository_imports():
-    for path in _legacy_executable_notebooks():
+def test_standalone_notebooks_bootstrap_repository_imports():
+    for path in STANDALONE_NOTEBOOKS:
         payload = json.loads(path.read_text(encoding="utf-8"))
         first_code_cell = next(
             cell for cell in payload["cells"] if cell["cell_type"] == "code"
@@ -175,8 +147,8 @@ def test_legacy_notebooks_bootstrap_repository_imports():
         assert "str(_REPOSITORY_ROOT)" in source, path
 
 
-def test_legacy_notebooks_explain_live_and_resumed_progress():
-    for path in _legacy_executable_notebooks():
+def test_standalone_notebooks_explain_live_and_resumed_progress():
+    for path in STANDALONE_NOTEBOOKS:
         payload = json.loads(path.read_text(encoding="utf-8"))
         markdown = "\n".join(
             "".join(cell["source"])
@@ -187,8 +159,8 @@ def test_legacy_notebooks_explain_live_and_resumed_progress():
         assert "Reused, failed, running, and missing checkpoints are reported explicitly" in markdown, path
 
 
-def test_legacy_notebooks_print_resume_header():
-    for path in _legacy_executable_notebooks():
+def test_standalone_notebooks_print_resume_header():
+    for path in STANDALONE_NOTEBOOKS:
         payload = json.loads(path.read_text(encoding="utf-8"))
         code = "\n".join(
             "".join(cell.get("source", []))
@@ -202,16 +174,16 @@ def test_legacy_notebooks_print_resume_header():
 
 def test_notebook_setup_imports_from_nested_directories():
     paths = [
-        V2A_REFERENCE / "00_preprocessing" / "preprocess.ipynb",
-        V2A_REFERENCE / "01_effectomes" / "cgc.ipynb",
+        *sorted(V2A_ROLLOUT.glob("*.ipynb")),
         *sorted(WORM_ROLLOUT.glob("*.ipynb")),
-        *sorted(WORM_LONG_DISCOVERY.glob("*.ipynb")),
     ]
 
     for path in paths:
         payload = json.loads(path.read_text(encoding="utf-8"))
         code_cells = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]
         setup_source = "\n".join("".join(cell["source"]) for cell in code_cells[:2])
+        if path.parent == V2A_ROLLOUT:
+            setup_source = setup_source.split("RUN_ID =", 1)[0]
 
         completed = subprocess.run(
             [sys.executable, "-I", "-c", setup_source],
@@ -225,15 +197,14 @@ def test_notebook_setup_imports_from_nested_directories():
         assert completed.returncode == 0, f"{path}:\n{completed.stderr}"
 
 
-def test_preprocess_notebooks_use_configured_output_ids():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
+def test_legacy_preprocess_templates_use_configured_output_ids(legacy_v2a_templates):
     expectations = {
-        root / "v2a_rsns" / "220119_F2_run11" / "00_preprocessing" / "preprocess.ipynb": (
+        legacy_v2a_templates / "220119_F2_run11" / "00_preprocessing" / "preprocess.ipynb": (
             'DATASET_OUTPUT_ID = "v2a-rsns"',
             'RECORDING_ID = "220119_F2_run11"',
             'EXPECTED_BEHAVIOR_KEYS = ["continuous"]',
         ),
-        root / "v2a_rsns" / "220127_F4_run2" / "00_preprocessing" / "preprocess.ipynb": (
+        legacy_v2a_templates / "220127_F4_run2" / "00_preprocessing" / "preprocess.ipynb": (
             'DATASET_OUTPUT_ID = "v2a-rsns"',
             'RECORDING_ID = "220127_F4_run2"',
             'EXPECTED_BEHAVIOR_KEYS = ["continuous"]',
@@ -278,9 +249,8 @@ def test_legacy_worm_counterfactual_template_targets_manifold():
     assert 'endpoint="manifold"' in text
 
 
-def test_counterfactual_notebooks_label_feature_sensitivity_claim_boundary():
-    root = Path(__file__).resolve().parents[1] / "notebooks"
-    paths = sorted(root.rglob("07_counterfactuals/*.ipynb"))
+def test_legacy_counterfactual_templates_label_feature_sensitivity_claim_boundary(legacy_v2a_templates):
+    paths = sorted(legacy_v2a_templates.rglob("07_counterfactuals/*.ipynb"))
     assert paths
 
     for path in paths:
@@ -302,8 +272,8 @@ def test_counterfactual_notebooks_label_feature_sensitivity_claim_boundary():
         assert "biological_intervention_identified" in code, path
 
 
-def test_v2a_manifold_notebooks_load_supported_pca_profile():
-    root = V2A_REFERENCE / "05_manifolds"
+def test_legacy_v2a_manifold_templates_load_supported_pca_profile(legacy_v2a_templates):
+    root = legacy_v2a_templates / "220119_F2_run11" / "05_manifolds"
     for method in ("cgc", "cgc_star", "correlation_partial"):
         payload = json.loads((root / f"{method}.ipynb").read_text(encoding="utf-8"))
         text = "\n".join(
@@ -386,8 +356,8 @@ def test_bunddle_notebook_manifold_uses_target_window_indexing(
         assert artifact.metadata["full_embedding_sample_offset"] == 14
 
 
-def test_effectome_notebooks_load_canonical_connectivity_profiles():
-    root = V2A_REFERENCE / "01_effectomes"
+def test_legacy_effectome_templates_load_connectivity_profiles(legacy_v2a_templates):
+    root = legacy_v2a_templates / "220119_F2_run11" / "01_effectomes"
     expected = {
         "cgc": "cgc.yaml",
         "cgc_star": "cgc_star.yaml",
@@ -413,8 +383,8 @@ def test_effectome_notebooks_load_canonical_connectivity_profiles():
         assert f'/ "{config_name}"' in text
         assert "ConnectivityConfig(**CONNECTIVITY_YAML)" in text
         if method in {"cgc", "cgc_star"}:
-            assert "CHUNK_SIZE = 16" in text
-            assert "chunk_size=CHUNK_SIZE" in text
+            assert "CHECKPOINT_CHUNK_SIZE = 16" in text
+            assert "chunk_size=CHECKPOINT_CHUNK_SIZE" in text
             assert "`shared/windows` checkpoint must exist" in markdown
 
 
@@ -473,8 +443,8 @@ def test_attribution_helper_uses_window_aligned_behavior(monkeypatch, tmp_path):
     assert np.array_equal(observed["behavior"], window_behavior)
 
 
-def test_method_notebooks_reference_shared_artifacts_under_dataset_output_root():
-    notebook = V2A_REFERENCE / "01_effectomes" / "cgc.ipynb"
+def test_legacy_method_templates_reference_shared_artifacts_under_dataset_output_root(legacy_v2a_templates):
+    notebook = legacy_v2a_templates / "220119_F2_run11" / "01_effectomes" / "cgc.ipynb"
     payload = json.loads(notebook.read_text(encoding="utf-8"))
     text = "\n".join(
         "".join(cell.get("source", [])) for cell in payload["cells"] if cell.get("cell_type") == "code"

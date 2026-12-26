@@ -178,7 +178,7 @@ From the application repository:
 .venv/bin/python -m synthetic.mechanism_replication --profile replication --status
 ```
 
-Notebook `synthetic/archive/07_mechanism_replication.ipynb` is ready to run with fitting
+Notebook [`07_mechanism_replication.ipynb`](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/07_mechanism_replication.ipynb) is ready to run with fitting
 enabled and the full profile. Notebooks 00–06 and their saved results are left
 unchanged. The final analysis contains primary gate tables, seed-level CSVs,
 paired effects and source/protocol fingerprints. The previous result collation

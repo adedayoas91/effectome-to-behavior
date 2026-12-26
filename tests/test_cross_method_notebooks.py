@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,18 +17,19 @@ from effectome.utils.io import save_artifact
 from effectome.workflows.cross_method import CrossMethodConfig, load_cross_method_profile
 from notebooks import _shared as shared_module
 from notebooks import _v2a_rollout as rollout
-from notebooks._build_notebooks import SHARED_TRANSITION_NOTICE_MARKER, migrate_shared_transition_notices
+from notebooks._build_notebooks import migrate_shared_transition_notices
 from notebooks._build_v2a_rollout import write_v2a_rollout
 from notebooks._shared import _complete_history_ranges, make_run, run_shared_transition_comparison
 from notebooks._v2a_connectivity import compare_v2a_connectivity
 
 
-def test_v2a_recordings_have_canonical_entrypoint_and_each_stage_points_to_it():
+def test_v2a_recordings_have_only_the_canonical_notebook_entrypoints():
     root = Path(__file__).resolve().parents[1] / "notebooks" / "v2a_rsns"
     notebook_names = [
         "00_data_and_timing.ipynb", "01_fit_and_forecast.ipynb", "02_compare_connectivity.ipynb",
     ]
-    assert sorted(path.name for path in root.glob("*.ipynb")) == notebook_names
+    assert sorted(root.rglob("*.ipynb")) == [root / path for path in notebook_names]
+    assert not any((root / recording_id).exists() for recording_id in rollout.RECORDING_IDS)
     expected_calls = ("prepare_v2a(", "fit_v2a(", "saved_v2a_fits(")
     for path, call in zip(notebook_names, expected_calls, strict=True):
         source = json.loads((root / path).read_text())["cells"]
@@ -40,20 +40,6 @@ def test_v2a_recordings_have_canonical_entrypoint_and_each_stage_points_to_it():
             assert "CSL_METHODS = None" in code and "method_names=CSL_METHODS" in code
         if path == notebook_names[1]:
             assert "WORKERS = 10" in code and "workers=WORKERS" in code
-    for recording in (
-        root / "220119_F2_run11",
-        root / "220127_F4_run2",
-    ):
-        canonical = recording / "09_cross_method/shared_transitions.ipynb"
-        redirect = json.loads(canonical.read_text())["cells"]
-        assert all(cell["cell_type"] == "markdown" for cell in redirect)
-        destinations = re.findall(r"\]\(([^)]+)\)", "".join(redirect[0]["source"]))
-        assert [(canonical.parent / path).resolve() for path in destinations] == [
-            root / path for path in notebook_names
-        ]
-        for path in recording.rglob("*.ipynb"):
-            if path != canonical:
-                assert SHARED_TRANSITION_NOTICE_MARKER in path.read_text(), path
 
 
 def test_numbered_v2a_runs_reopen_saved_fits_for_review(tmp_path, monkeypatch):

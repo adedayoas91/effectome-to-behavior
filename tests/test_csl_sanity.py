@@ -2,7 +2,6 @@
 
 import json
 from dataclasses import asdict
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +12,8 @@ from effectome.experiments.csl_sanity import (
     make_csl_sanity_data,
     support_agreement,
 )
+from notebooks._build_notebooks import write_notebook
+from synthetic import _build_csl_sanity_notebook
 
 
 def test_planted_chain_has_two_signed_links_and_null_has_none():
@@ -56,7 +57,7 @@ def test_bad_sanity_design_is_rejected(changes):
 @pytest.mark.parametrize("fitting", [False, True])
 @pytest.mark.parametrize("changed_config", [False, True])
 def test_notebook_configuration_warning_matches_fresh_and_saved_reports(
-    tmp_path, capsys, fitting, changed_config,
+    tmp_path, capsys, monkeypatch, fitting, changed_config,
 ):
     import pandas as pd
 
@@ -66,8 +67,11 @@ def test_notebook_configuration_warning_matches_fresh_and_saved_reports(
     if changed_config:
         report["config"]["n_samples"] *= 2
     (tmp_path / "sanity.json").write_text(json.dumps(report))
-    notebook = json.loads((Path(__file__).resolve().parents[1]
-                           / "synthetic/archive/01_four_csl_sanity.ipynb").read_text())
+    path = tmp_path / "01_four_csl_sanity.ipynb"
+    monkeypatch.setattr(_build_csl_sanity_notebook, "write_notebook",
+                        lambda _destination, cells: write_notebook(path, cells))
+    _build_csl_sanity_notebook.main()
+    notebook = json.loads(path.read_text())
     source = next("".join(cell["source"]) for cell in notebook["cells"]
                   if cell["cell_type"] == "code" and "report = None" in "".join(cell["source"]))
     namespace = {

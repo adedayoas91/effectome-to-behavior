@@ -5,7 +5,7 @@ They check the simulator, run the frozen learned-support comparison, then
 audit the results and export paired forecast and intervention visualizations.
 Continue to the [C. elegans workflow](notebooks/README.md#c-elegans-motif-rollout)
 after reviewing the synthetic results. The earlier four-CSL studies are in
-the [development archive](synthetic/archive/README.md).
+the [development archive](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/README.md).
 
 **From dynamic effectomes to behavior: a causal structure learning framework.** Infer
 time-varying directed neural structures from C. elegans and larval-zebrafish calcium
@@ -283,7 +283,7 @@ latent-bistable benchmark or biological intervention effects.
 .venv/bin/python pipeline/15_mechanism_validation.py --profile smoke --run
 ```
 
-See `synthetic/archive/06_mechanism_driver_validation.ipynb` for enabled fitting and comparison,
+See the [historical mechanism notebook](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/06_mechanism_driver_validation.ipynb) for the original comparison,
 and [the citation audit](docs/driver_methodology_citation_audit.md) for references
 and the limits of their methodological support. Fresh confirmation and nomination
 calibration remain future work.

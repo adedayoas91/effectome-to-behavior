@@ -204,6 +204,8 @@ for evaluation in evaluations:
         ],
     )
 
+    write_long_discovery_notebook(ROOT)
+
 
 def write_long_discovery_notebook(root: Path) -> None:
     write_notebook(
@@ -314,4 +316,3 @@ print("Saved", OUTPUT_ROOT / "summary.json")
 
 if __name__ == "__main__":
     main()
-    write_long_discovery_notebook(ROOT.with_name("c_elegans_long_discovery"))

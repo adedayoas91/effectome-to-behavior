@@ -16,12 +16,9 @@ environment. This revision preserves all previous code, local metadata and store
 outputs, including user-generated errors. Stored outputs may predate the current
 analysis and must be rerun before interpretation.
 
-Run the five notebooks under [synthetic/](synthetic/README.md) first. They execute
-their default code cells in regression checks; the repeated-study notebook
-defaults to inventorying its matrix. Full validation execution is explicit.
-Then follow raw preprocessing with `09_cross_method/shared_transitions.ipynb`.
-All 173 earlier notebooks contain scope notices; independent method/manifold
-analyses remain complementary to the canonical shared comparison.
+The [execution order](exec_order.md) lists the current synthetic, C. elegans,
+and V2a-RSN workflows. The original recording-specific notebooks are in
+[Git history](https://github.com/adedayoas91/effectome-to-behavior/tree/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/notebooks).
 
 ## Historical changes for execution
 

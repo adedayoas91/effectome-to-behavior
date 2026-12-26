@@ -116,7 +116,7 @@ evidence must never be reported as independent confirmation. Any new acceptance
 rules must be documented and frozen before fresh confirmation is evaluated.
 
 The implemented entrypoints are `pipeline/15_mechanism_validation.py` and
-`synthetic/archive/06_mechanism_driver_validation.ipynb`. A paired history-length launcher
+[`06_mechanism_driver_validation.ipynb`](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/06_mechanism_driver_validation.ipynb). A paired history-length launcher
 is `python -m synthetic.mechanism_history_diagnostic`; default execution only
 inventories settings. Initial measured outcomes, including the short-history
 failures and the longer-history operating case, are recorded in

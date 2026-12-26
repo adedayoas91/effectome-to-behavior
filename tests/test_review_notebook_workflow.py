@@ -8,12 +8,14 @@ from pathlib import Path
 
 from notebooks._build_notebooks import (
     notebook_community,
+    notebook_linking,
+    notebook_manifold,
     notebook_probabilistic,
     notebook_state_calibration,
     notebook_states,
 )
 
-NOTEBOOKS = Path(__file__).resolve().parents[1] / "notebooks"
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _source(payload):
@@ -32,40 +34,36 @@ def _keyword_calls(payload, function):
                     yield {keyword.arg: keyword.value for keyword in node.keywords}
 
 
-def test_state_notebooks_use_nested_prospective_selection_instead_of_forced_states():
-    paths = sorted(NOTEBOOKS.glob("v2a_rsns/*/02_clustering/*.ipynb"))
-    assert len(paths) == 16
-    for path in paths:
-        payload = json.loads(path.read_text())
+def test_state_templates_use_nested_prospective_selection_instead_of_forced_states():
+    for method, label in (("cgc", "fastC-GC"), ("correlation_partial", "Partial Correlation Baseline")):
+        payload = {"cells": notebook_states(method, label)}
         graph, = _keyword_calls(payload, "GraphStateConfig")
-        assert ast.literal_eval(graph["n_states"]) == 1, path
-        assert ast.literal_eval(graph["metric"]) == "frobenius", path
-        assert ast.literal_eval(graph["analysis_scope"]) == "prospective", path
-        assert ast.literal_eval(graph["feature_representation"]) == "signed_lag_offdiag", path
+        assert ast.literal_eval(graph["n_states"]) == 1, method
+        assert ast.literal_eval(graph["metric"]) == "frobenius", method
+        assert ast.literal_eval(graph["analysis_scope"]) == "prospective", method
+        assert ast.literal_eval(graph["feature_representation"]) == "signed_lag_offdiag", method
         evaluation, = _keyword_calls(payload, "run_graph_states_and_transitions")
-        assert "selection_cfg" in evaluation, path
-        assert ast.literal_eval(evaluation["analysis_scope"]) == "prospective", path
-        assert ast.literal_eval(evaluation["on_unavailable"]) == "return", path
-        assert "if states is None:" in _source(payload), path
+        assert "selection_cfg" in evaluation, method
+        assert ast.literal_eval(evaluation["analysis_scope"]) == "prospective", method
+        assert ast.literal_eval(evaluation["on_unavailable"]) == "return", method
+        assert "if states is None:" in _source(payload), method
         source = _source(payload)
-        assert "continuous baselines" in source and "Raw-history purging" in source, path
-        assert "Label-permutation tests do not establish neural regimes" in source, path
+        assert "continuous baselines" in source and "Raw-history purging" in source, method
+        assert "Label-permutation tests do not establish neural regimes" in source, method
 
 
-def test_role_and_hmm_notebooks_keep_their_distinct_optional_scope():
-    for path in NOTEBOOKS.glob("**/04_communities/*.ipynb"):
-        payload = json.loads(path.read_text())
-        configuration, = _keyword_calls(payload, "CommunityConfig")
-        extras = ast.literal_eval(configuration["extra"])
-        assert extras["n_communities"] == 1, path
-        assert extras["feature_representation"] == "signed_in_out", path
-        source = _source(payload)
-        assert "Temporal Neuron Roles" in source and "Leiden" in source, path
-    for path in NOTEBOOKS.glob("**/03_probabilistic_states/*.ipynb"):
-        payload = json.loads(path.read_text())
-        configuration, = _keyword_calls(payload, "ProbabilisticStateConfig")
-        assert ast.literal_eval(configuration["n_states"]) == 1, path
-        assert "Optional descriptive HMM" in _source(payload), path
+def test_role_and_hmm_templates_keep_their_distinct_optional_scope():
+    roles = {"cells": notebook_community("cgc", "fastC-GC")}
+    configuration, = _keyword_calls(roles, "CommunityConfig")
+    extras = ast.literal_eval(configuration["extra"])
+    assert extras["n_communities"] == 1
+    assert extras["feature_representation"] == "signed_in_out"
+    source = _source(roles)
+    assert "Temporal Neuron Roles" in source and "Leiden" in source
+    hmm = {"cells": notebook_probabilistic("cgc", "fastC-GC")}
+    configuration, = _keyword_calls(hmm, "ProbabilisticStateConfig")
+    assert ast.literal_eval(configuration["n_states"]) == 1
+    assert "Optional descriptive HMM" in _source(hmm)
 
 
 def test_generator_and_new_raw_calibration_notebook_use_the_same_contract():
@@ -78,7 +76,7 @@ def test_generator_and_new_raw_calibration_notebook_use_the_same_contract():
                 ast.parse("".join(cell["source"]))
     graph, = _keyword_calls({"cells": notebook_states("cgc", "fastC-GC")}, "GraphStateConfig")
     assert ast.literal_eval(graph["n_states"]) == 1
-    path = NOTEBOOKS / "10_validation" / "state_calibration.ipynb"
+    path = REPO / "synthetic" / "10_validation" / "state_calibration.ipynb"
     payload = json.loads(path.read_text())
     source = _source(payload)
     assert 'state_calibration_profile("smoke")' in source
@@ -88,10 +86,9 @@ def test_generator_and_new_raw_calibration_notebook_use_the_same_contract():
 
 
 def test_manifold_defaults_are_supported_and_linking_handles_unavailable_states():
-    for path in NOTEBOOKS.glob("**/05_manifolds/*.ipynb"):
-        source = _source(json.loads(path.read_text()))
-        assert 'MANIFOLD_CONFIG_NAME = "classical"' in source, path
-        assert '"bundle_net_reference_recording" / "artifact.pkl"' not in source, path
-    for path in NOTEBOOKS.glob("**/06_linking/*.ipynb"):
-        source = _source(json.loads(path.read_text()))
-        assert 'if report.get("status") == "unavailable":' in source, path
+    manifold = _source({"cells": notebook_manifold("cgc", "fastC-GC")})
+    assert 'MANIFOLD_CONFIG_NAME = "classical"' in manifold
+    assert '"bundle_net_reference_recording" / "artifact.pkl"' not in manifold
+    for directed in (True, False):
+        linking = _source({"cells": notebook_linking("cgc", "fastC-GC", directed=directed)})
+        assert 'if report.get("status") == "unavailable":' in linking

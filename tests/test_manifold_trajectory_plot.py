@@ -253,6 +253,7 @@ def test_visualization_notebook_exposes_segment_controls():
     path = (
         Path(__file__).resolve().parents[1]
         / "notebooks"
+        / "c_elegans"
         / "11_visualization"
         / "manifold_trajectory_3d.ipynb"
     )

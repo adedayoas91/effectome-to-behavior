@@ -3,7 +3,7 @@
 For a fresh start, run the synthetic support benchmark, the synthetic
 cross-estimator replay, the C. elegans motif rollout, and then each V2a-RSN
 recording. Use unused run IDs to start from raw inputs without reusing
-checkpoints. See the [synthetic development archive](synthetic/archive/README.md)
+checkpoints. See the [synthetic development archive](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/README.md)
 for the earlier manuscript simulation panels and driver studies.
 
 ## 1. Set up the application and encoder runtimes
@@ -87,7 +87,7 @@ can use that run directly.
 ```
 
 For the separate five-estimator run, execute the cells in order in the
-[295-second discovery notebook](notebooks/c_elegans_long_discovery/00_compare_all_five_estimators.ipynb).
+[295-second discovery notebook](notebooks/c_elegans/00_compare_all_five_estimators.ipynb).
 It writes to `outputs/celegans-rollout/motif-csl-long-01/`. It uses two
 overlapping discovery windows per worm and keeps the standard held-out
 forecast times. Open its results in the explorer with
@@ -123,25 +123,13 @@ fits and comparison figures are under
 `outputs/analysis/v2a-rsns/<recording>/<RUN_ID>/cross-method/`.
 [V2a inputs and workflow](notebooks/README.md#v2a-rsn-shared-transition-notebooks)
 
-## 6. Optional V2a analyses
+## 6. Find validation and visualization by dataset
 
-| Notebook/stage | Purpose and prerequisites |
-|---|---|
-| `08_evaluation/primary_m0_m1.ipynb` | Complementary continuous-tail endpoint comparison after the per-recording preprocessing notebook |
-| `01_effectomes/<method>.ipynb` | Individual-estimator inspection after preprocessing |
-| `02_clustering/<method>.ipynb` | Native graph codes after that method's `01` |
-| `03_probabilistic_states/<method>.ipynb` | Optional descriptive HMM after `01` |
-| `04_communities/<method>.ipynb` | Optional neuronal roles/structure after `01` |
-| `05_manifolds/<method>.ipynb` | Optional method-specific charts after `01`; not the shared reference |
-| `06_linking/<method>.ipynb` | Historical stitched analysis after `02`, `04`, `05`; not the canonical comparison |
-| `07_counterfactuals/<method>.ipynb` | Separate feature sensitivity after preprocessing; no biological intervention claim |
-
-For these optional lanes, use the relevant per-recording directory and start
-with its `00_preprocessing/preprocess.ipynb`.
-Partial correlation remains undirected and has no directional `07`. Exact BunDLe
-reproduction is optional and needs a supported PyTorch platform. Structural
-Leiden and temporal roles answer different questions. Endpoint-directed graph
-selection remains a separately declared sensitivity in copied raw manifests.
+| Dataset | Validation | Visualization |
+|---|---|---|
+| Synthetic | [10_validation](synthetic/10_validation/README.md) | [11_visualization](synthetic/11_visualization/README.md) |
+| C. elegans | [10_validation](notebooks/c_elegans/10_validation/README.md) | [11_visualization](notebooks/c_elegans/11_visualization/README.md) |
+| V2a-RSN | [10_validation](notebooks/v2a_rsns/10_validation/README.md) | [11_visualization](notebooks/v2a_rsns/11_visualization/README.md) |
 
 ## 7. Candidate replication and manuscript reporting
 

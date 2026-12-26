@@ -19,16 +19,16 @@ NOTEBOOK_ROOT = Path(__file__).resolve().parents[1] / "notebooks"
 
 
 def test_all_notebooks_validate_the_migrated_environment_and_compile():
-    notebooks = sorted(NOTEBOOK_ROOT.rglob("*.ipynb"))
+    notebooks = sorted([
+        *NOTEBOOK_ROOT.rglob("*.ipynb"),
+        NOTEBOOK_ROOT.parent / "synthetic" / "10_validation" / "state_calibration.ipynb",
+    ])
     assert notebooks
     for path in notebooks:
-        is_worm_rollout = path.parent.name in {"c_elegans", "c_elegans_long_discovery"}
+        is_worm_rollout = path.parent == NOTEBOOK_ROOT / "c_elegans"
         payload = json.loads(path.read_text())
         assert payload["metadata"]["language_info"]["version"].startswith("3.14"), path
         code = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]
-        if path.parent.parent.parent == NOTEBOOK_ROOT / "v2a_rsns" and path.parent.name == "09_cross_method":
-            assert path.name == "shared_transitions.ipynb" and not code, path
-            continue
         first_code = code[0]
         bootstrap = "".join(first_code["source"])
         if is_worm_rollout:

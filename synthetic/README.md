@@ -162,9 +162,11 @@ directory that was used on the original machine. The replay report logs
 the readout digest and the numerical drift from the archived pooled curves
 for every case. The paired comparison always uses one readout for both fits.
 
-The 11 previous notebooks and their development guide are under
-[archive/](archive/README.md). Their original case outputs and evidence
-bundles use their historical paths. The three active notebooks can be
-regenerated with `.venv/bin/python -m synthetic._build_support_notebooks`.
-Regenerate the cross-estimator notebooks with
+The 11 earlier notebooks and their development guide are available in the
+[synthetic notebook archive in Git](https://github.com/adedayoas91/effectome-to-behavior/blob/36d1573fbf1be1b4d8fa05d63b96eb4acc3c36f1/synthetic/archive/README.md).
+Regenerate the support notebooks with
+`.venv/bin/python -m synthetic._build_support_notebooks`. Regenerate the
+cross-estimator notebooks with
 `.venv/bin/python -m synthetic._build_csl_rollout_notebooks`.
+
+[Validation notebooks and reports](10_validation/README.md) · [Visualization](11_visualization/README.md)

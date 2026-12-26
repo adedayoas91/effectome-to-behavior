@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import ast
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 from effectome.connectivity import ConnectivityConfig
 from effectome.experiments.csl_sanity import CSL_METHODS
+from notebooks._build_notebooks import write_notebook
+from synthetic import _build_replication_notebook
 from synthetic.mechanism_replication import inspect_replication_status, replication_inventory
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_inventory_counts_primary_and_positive_only_comparison_without_fitting():
@@ -51,8 +50,11 @@ def test_status_reads_only_the_requested_report(tmp_path):
     assert not status["fitting_enabled"]
 
 
-def test_replication_notebook_is_runnable_and_keeps_seed_pool_ownership_visible():
-    path = ROOT / "synthetic/archive/07_mechanism_replication.ipynb"
+def test_replication_notebook_is_runnable_and_keeps_seed_pool_ownership_visible(tmp_path, monkeypatch):
+    path = tmp_path / "07_mechanism_replication.ipynb"
+    monkeypatch.setattr(_build_replication_notebook, "write_notebook",
+                        lambda _destination, cells: write_notebook(path, cells))
+    _build_replication_notebook.main()
     payload = json.loads(path.read_text())
     code = []
     for index, cell in enumerate(payload["cells"]):
