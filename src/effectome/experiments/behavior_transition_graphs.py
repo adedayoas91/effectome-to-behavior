@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from effectome.connectivity import ConnectivityConfig, ConnectivityFactory
-from effectome.connectivity.pcmci import run_pcmciplus
+from effectome.connectivity.pcmci import pcmciplus_windows
 from effectome.data_module.schema import Window, WindowedSegments
 
 from .mechanism_validation import _write_json
@@ -109,8 +109,7 @@ def discover_pcmci_transition_supports(
     diagonal = np.arange(n_nodes)
     window_evidence = []
     masks = []
-    for history in histories:
-        result = run_pcmciplus(history, method)
+    for result in pcmciplus_windows(histories, method):
         graph = np.asarray(result["graph"])
         p_values = np.asarray(result["p_matrix"])
         statistics = np.asarray(result["val_matrix"])

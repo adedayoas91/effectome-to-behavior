@@ -1,7 +1,7 @@
 """Standalone transport for the official conventional GC package (no effectome imports).
 
-Run with the Python environment pinned under tools/conventional-cgc. All windows
-share one process to amortize the upstream Numba compiler startup. The worker
+Run with the Python environment pinned under tools/conventional-cgc. Each batch
+shares a process to amortize the upstream Numba compiler startup. The worker
 exports the native graph and its positive-lag decisions from fitted evidence.
 """
 

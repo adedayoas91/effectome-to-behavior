@@ -48,6 +48,11 @@ conventional CPU methods have saturated conditioning regressions at this
 setting. Notebook 01 records them as unavailable and fits the other methods
 with the declared windows. [Shared CSL configuration](../conf/cross_method/empirical_csl.yaml)
 
+Both empirical fit notebooks default to `WORKERS = 10`. The setting controls
+parallel connectivity fitting across windows for the GC estimators and PCMCI+.
+Set `WORKERS = 1` for serial fitting. The worker count can change when resuming
+the same run with the same code and fit settings.
+
 Set the same `RUN_ID` in all three notebooks. The default output directory
 is `outputs/celegans-rollout/motif-csl-01/`, with `preflight.json` and
 `summary.json` at the run level. Each `worm-<index>/` directory contains a
@@ -88,7 +93,7 @@ The former per-recording notebook 09 paths now link to the numbered workflow.
 The individual V2a inspection notebooks retain fastC-GC, fastC-GC*, partial correlation,
 constant and windowed sparse VAR, switching VAR, and smooth and fused TVVAR.
 The numbered stage directory supplies execution order and the filename
-identifies the estimator. Lag-one PCMCI+ with ParCorr is part of the five-way
+identifies the estimator. PCMCI+ with ParCorr is part of the five-way
 shared profile. The JPCMCI+ adapter is available for explicitly pooled context
 analyses. V2a-RSN datasets 03 and 04 are deferred until their paths and schemas
 have been confirmed.

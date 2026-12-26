@@ -59,6 +59,7 @@ display(DataFrame(summary))
                 "Use the same run ID as [00 · Data and timing](00_data_and_timing.ipynb). Fit independent",
                 "connectivity matrices and save held-out transition predictions at matched origins.",
                 "Within each recording, all methods share one training-owned manifold and event table.",
+                "Set `WORKERS` to cap the number of connectivity windows fitted concurrently.",
                 "The conventional methods require the separate locked CPU environment. Run",
                 "`uv sync --project tools/conventional-cgc --python 3.13.5 --locked` "
                 "from the repository root.",
@@ -73,8 +74,10 @@ from notebooks._v2a_rollout import fit_v2a
 '''
                 + RUN_SETTINGS
                 + '''FORCE = False
+WORKERS = 10
 
-display(DataFrame(fit_v2a(PROJECT_ROOT, RUN_ID, force=FORCE)))
+print(f"Connectivity workers: up to {WORKERS}")
+display(DataFrame(fit_v2a(PROJECT_ROOT, RUN_ID, force=FORCE, workers=WORKERS)))
 '''
             ),
             markdown_cell("Continue to [02 · Compare connectivity](02_compare_connectivity.ipynb)."),

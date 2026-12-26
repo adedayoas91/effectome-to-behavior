@@ -71,6 +71,9 @@ c-GC*, fastC-GC, fastC-GC*, and PCMCI+ at lags 1 and 2. To run fewer
 estimators, set `CSL_METHODS` in notebook 00 to a tuple such as
 `("fast_cgc", "pcmci")`. Both datasets use the
 [shared CSL method configuration](conf/cross_method/empirical_csl.yaml).
+Notebook 01 defaults to `WORKERS = 10` in both empirical workflows. It runs
+independent connectivity fits across windows using up to that many worker
+processes and limits numerical-library threads to one per worker.
 Notebook 02 scores them and can compute model disconnections for ROIs listed
 in `DISCONNECT_ROIS`. Results are in
 `outputs/celegans-rollout/motif-csl-01/`.

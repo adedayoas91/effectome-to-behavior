@@ -108,7 +108,7 @@ def test_method_notebook_files_are_flattened():
 def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkeypatch):
     expected_workflow = {
         "00_data_and_timing.ipynb": "method_names=CSL_METHODS",
-        "01_fit_and_forecast.ipynb": "run_forecasts(REPO, OUTPUT_ROOT)",
+        "01_fit_and_forecast.ipynb": "run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS)",
         "02_score_and_disconnections.ipynb": "summarize(REPO, OUTPUT_ROOT, disconnect_rois=DISCONNECT_ROIS)",
     }
     paths = sorted(WORM_ROLLOUT.rglob("*.ipynb"))
@@ -125,6 +125,8 @@ def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkey
         assert 'RUN_ID = "motif-csl-01"' in code
         assert 'OUTPUT_ROOT = REPO / "outputs" / "celegans-rollout" / RUN_ID' in code
         assert expected_workflow[path.name] in code
+        if path.name == "01_fit_and_forecast.ipynb":
+            assert "WORKERS = 10" in code
         assert "from effectome.workflows.celegans_rollout import" in code
     assert "WORM_INDICES = (0, 1, 2, 3, 4)" in paths[0].read_text(encoding="utf-8")
     assert "CSL_METHODS = None" in paths[0].read_text(encoding="utf-8")

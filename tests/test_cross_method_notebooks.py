@@ -38,6 +38,8 @@ def test_v2a_recordings_have_canonical_entrypoint_and_each_stage_points_to_it():
         assert sum(name in code for name in expected_calls) == 1
         if path == notebook_names[0]:
             assert "CSL_METHODS = None" in code and "method_names=CSL_METHODS" in code
+        if path == notebook_names[1]:
+            assert "WORKERS = 10" in code and "workers=WORKERS" in code
     for recording in (
         root / "220119_F2_run11",
         root / "220127_F4_run2",

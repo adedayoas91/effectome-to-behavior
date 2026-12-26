@@ -19,6 +19,7 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from effectome.connectivity import ConnectivityConfig
+from effectome.connectivity._window_workers import connectivity_window_workers
 from effectome.connectivity.native_gc import conventional_gc_runtime
 from effectome.data_module.schema import NeuralRecording, Window
 from effectome.experiments.behavior_rollout_online_policy import fast_refit_loss_decisions
@@ -414,10 +415,10 @@ def _forecast_worm(
     return rows
 
 
-def run_forecasts(repo: Path, output_root: Path) -> list[dict[str, Any]]:
+def run_forecasts(repo: Path, output_root: Path, *, workers: int = 1) -> list[dict[str, Any]]:
     """Fit each estimator on the same within-worm training and forecast grid."""
     frozen = _load_preflight(repo, output_root)
-    with _run_lock(output_root), threadpool_limits(limits=1), conventional_gc_runtime():
+    with _run_lock(output_root), connectivity_window_workers(workers), conventional_gc_runtime():
         return [
             row
             for inventory in frozen["worms"]

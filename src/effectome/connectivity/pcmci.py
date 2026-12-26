@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from itertools import repeat
 from typing import Any
 
 import numpy as np
 
+from ._window_workers import map_windows
 from .base import ConnectivityConfig, ConnectivityEstimator
 from .registry import register_connectivity
 
@@ -57,8 +60,8 @@ def _jpcmci_node_classification(
     return dict(node_classification)
 
 
-def run_pcmciplus(segment: np.ndarray, config: ConnectivityConfig) -> dict[str, Any]:
-    """Return Tigramite's raw PCMCI+ evidence for one neural history."""
+def run_pcmciplus(segment: np.ndarray, config: ConnectivityConfig) -> dict[str, np.ndarray]:
+    """Return the PCMCI+ graph, p-values, and statistics for one history."""
     try:
         from tigramite import data_processing as pp
         from tigramite.independence_tests.parcorr import ParCorr
@@ -86,7 +89,13 @@ def run_pcmciplus(segment: np.ndarray, config: ConnectivityConfig) -> dict[str, 
         pc_alpha=config.extra.get("pc_alpha", config.alpha),
         **config.extra.get("run_kwargs", {}),
     )
-    return results
+    return {key: np.asarray(results[key]) for key in ("graph", "p_matrix", "val_matrix")}
+
+
+def pcmciplus_windows(
+    histories: Iterable[np.ndarray], config: ConnectivityConfig,
+) -> Iterator[dict[str, np.ndarray]]:
+    return map_windows(run_pcmciplus, histories, repeat(config))
 
 
 @register_connectivity("pcmci")
@@ -96,8 +105,7 @@ class PCMCIConnectivity(ConnectivityEstimator):
     directed = True
     weight_semantics = "signed_mci_dependence_statistic"
 
-    def _estimate_lag_statistics(self, segment: np.ndarray) -> np.ndarray:
-        results = run_pcmciplus(segment, self.cfg)
+    def _estimate_lag_statistics(self, results: dict[str, np.ndarray]) -> np.ndarray:
         return _significant_lag_statistics(
             results["val_matrix"],
             results["p_matrix"],
@@ -106,11 +114,12 @@ class PCMCIConnectivity(ConnectivityEstimator):
         )
 
     def estimate(self, segment: np.ndarray) -> np.ndarray:
-        return _strongest_lag(self._estimate_lag_statistics(segment))
+        return _strongest_lag(self._estimate_lag_statistics(run_pcmciplus(segment, self.cfg)))
 
     def estimate_sequence(self, segments) -> np.ndarray:
         self._window_lagged = np.stack([
-            self._estimate_lag_statistics(segment) for segment in segments.segments
+            self._estimate_lag_statistics(results)
+            for results in pcmciplus_windows(segments.segments, self.cfg)
         ])
         return _strongest_lag(self._window_lagged)
 

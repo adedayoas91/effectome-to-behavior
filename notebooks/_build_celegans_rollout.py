@@ -129,6 +129,7 @@ print("Saved", OUTPUT_ROOT / "preflight.json")
                 "on the same training windows. Each method supplies separate lag-1 and lag-2",
                 "support for the signed mechanism. Save pooled and local forecasts at the same origins.",
                 "",
+                "Set `WORKERS` to cap the number of connectivity windows fitted concurrently.",
                 "The selector switches between paired pooled and local forecasts using past",
                 "forecasts whose targets have already been observed. The result table shows",
                 "which fits finished and the reason for any unavailable method.",
@@ -141,7 +142,9 @@ import pandas as pd
 
 from effectome.workflows.celegans_rollout import run_forecasts
 
-display(pd.DataFrame(run_forecasts(REPO, OUTPUT_ROOT)))
+WORKERS = 10
+print(f"Connectivity workers: up to {WORKERS}")
+display(pd.DataFrame(run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS)))
 """
             ),
             markdown_cell("Continue to [02 · Score and disconnections](02_score_and_disconnections.ipynb)."),

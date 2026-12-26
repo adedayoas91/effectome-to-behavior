@@ -89,6 +89,9 @@ def test_fast_delegates_and_exports_only_native_positive_lag_support(name, metho
     np.testing.assert_array_equal(series.lagged_matrices[:, 0], series.matrices)
     assert not series.weighted and not series.signed
     assert series.weight_semantics == "binary_upstream_causal_support"
+    assert [entry["requested_seed"] for entry in series.diagnostics["lag_resolved"]] == list(
+        range(7, 7 + windows.n_windows)
+    )
     assert series.diagnostics["lag_resolved"][0]["native_evidence"]["conditional_pvalue_"][0][0] == 0.03
     assert series.diagnostics["upstream_provenance"]["module"] == "fastCGC"
 
@@ -210,6 +213,74 @@ def test_conventional_sequence_uses_one_subprocess_and_preserves_evidence(
     assert series.diagnostics["lag_resolved"][0]["native_evidence"]["pVal_corr_"] == [[0.01]]
     assert series.diagnostics["upstream_provenance"]["module"] == "causalized_gc"
     assert np.all(series.matrices[:, 0, 1] == 1)
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_parallel_conventional_chunks_preserve_window_order_and_close_children(
+    tmp_path, monkeypatch, windows, interrupt,
+):
+    runtime = tmp_path / "python"
+    runtime.touch()
+    launched = []
+    children = []
+
+    class Process:
+        returncode = None
+
+        def wait(self):
+            assert len(children) == 2  # Start both chunks before waiting for either.
+            if self.returncode is None and interrupt:
+                raise KeyboardInterrupt()
+            if self.returncode is None:
+                self.returncode = 0
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    def run(command, *, env, **kwargs):
+        assert env["OPENBLAS_NUM_THREADS"] == env["OMP_NUM_THREADS"] == "1"
+        with np.load(command[2], allow_pickle=False) as payload:
+            segments = payload["segments"]
+            options = json.loads(str(payload["options"]))
+        launched.append((segments, options["seed"]))
+        lagged = np.zeros((len(segments), 2, segments.shape[2], segments.shape[2]))
+        lagged[:, 1, 0, 1] = 1
+        seeds = list(range(options["seed"], options["seed"] + len(segments)))
+        np.savez(command[3], lagged_matrices=lagged, evidence=np.array([[0.01]]))
+        Path(command[4]).write_text(json.dumps({
+            "upstream_provenance": {"module": "causalized_gc", "version": "official"},
+            "windows": [{
+                "evidence_keys": {"pVal_corr_": "evidence"}, "requested_seed": seed,
+            } for seed in seeds],
+        }))
+        child = Process()
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(native_gc.subprocess, "Popen", run)
+    monkeypatch.setattr(native_gc, "window_worker_count", lambda: 2)
+    estimator = ConnectivityFactory(ConnectivityConfig(
+        name="conventional_cgc", max_lag=2, extra={"runtime_python": str(runtime), "seed": 19},
+    ))
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            estimator.run(windows)
+        assert all(child.returncode == -9 for child in children)
+        return
+
+    series = estimator.run(windows)
+    assert all(child.returncode == 0 for child in children)
+    np.testing.assert_array_equal(np.concatenate([chunk for chunk, _ in launched]), windows.segments)
+    assert launched[0][1] == 19 and launched[1][1] == 19 + len(launched[0][0])
+    assert [row["requested_seed"] for row in series.diagnostics["lag_resolved"]] == list(
+        range(19, 19 + windows.n_windows)
+    )
+    assert series.diagnostics["lag_resolved"][-1]["native_evidence"]["pVal_corr_"] == [[0.01]]
+    np.testing.assert_array_equal(series.lagged_matrices[:, 1], series.matrices)
 
 
 def test_standalone_worker_delegates_to_official_cpu_graph(tmp_path, monkeypatch):

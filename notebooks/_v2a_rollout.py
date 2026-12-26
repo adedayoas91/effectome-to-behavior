@@ -10,6 +10,7 @@ from typing import Any
 from omegaconf import OmegaConf
 
 from effectome.connectivity import ConnectivityConfig
+from effectome.connectivity._window_workers import connectivity_window_workers
 from effectome.connectivity.native_gc import conventional_gc_runtime
 from effectome.data_module import PreprocessConfig, WindowConfig
 from effectome.workflows import ResumableRun
@@ -135,12 +136,12 @@ def prepare_v2a(
     return summary
 
 
-def fit_v2a(repo: Path, run_id: str, *, force: bool = False) -> list[dict[str, Any]]:
+def fit_v2a(repo: Path, run_id: str, *, force: bool = False, workers: int = 1) -> list[dict[str, Any]]:
     """Fit the selected profiles within each recording, using the frozen preflight."""
     settings, _ = require_stage(_setup_run(repo, run_id), "preflight")
     require_conventional_runtime(settings.methods, project_root=repo)
     summary: list[dict[str, Any]] = []
-    with conventional_gc_runtime():
+    with connectivity_window_workers(workers), conventional_gc_runtime():
         for recording_id in settings.recording_ids:
             shared = _recording_run(repo, run_id, recording_id, "shared")
             run = _recording_run(repo, run_id, recording_id, "cross-method")

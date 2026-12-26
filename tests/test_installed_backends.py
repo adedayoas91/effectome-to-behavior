@@ -9,6 +9,8 @@ import pytest
 
 from effectome.community import CommunityConfig, CommunityFactory
 from effectome.connectivity import ConnectivityConfig, ConnectivityFactory
+from effectome.connectivity._window_workers import connectivity_window_workers
+from effectome.data_module.schema import Window, WindowedSegments
 from effectome.dynamics.metrics import kmedoids
 from effectome.experiments import analyze_with_jpcmciplus
 
@@ -53,6 +55,24 @@ def test_pcmci_adapter_rejects_unresolved_contemporaneous_edges():
     estimator = ConnectivityFactory(ConnectivityConfig(name="pcmci", extra={"tau_min": 0}))
     with pytest.raises(ValueError, match="positive lags"):
         estimator.estimate(_lagged_recording(2))
+
+
+def test_pcmci_workers_preserve_order_and_lag_matrices():
+    histories = np.stack([_lagged_recording(17), _lagged_recording(18)[:, ::-1]])
+    length = histories.shape[1]
+    windows = WindowedSegments(
+        segments=histories,
+        windows=[Window(0, length), Window(length, 2 * length)],
+        behavior_per_window={}, n_neurons=3, fps=1,
+    )
+    config = ConnectivityConfig(name="pcmci", max_lag=2, extra={"min_reference_sample": 5})
+    with connectivity_window_workers(1):
+        serial = ConnectivityFactory(config).run(windows)
+    with connectivity_window_workers(2):
+        parallel = ConnectivityFactory(config).run(windows)
+    assert serial.lagged_matrices[0, 0, 0, 1] > 0.9
+    assert parallel.lagged_matrices[1, 0, 2, 1] > 0.9
+    np.testing.assert_array_equal(serial.lagged_matrices, parallel.lagged_matrices)
 
 
 def test_leiden_keeps_lower_triangle_directed_edges():

@@ -2,7 +2,7 @@
 
 These adapters export upstream binary, positive-lag decisions. They neither fit
 VAR coefficients nor provide a neural forecasting model. The conventional CPU
-package runs in its own supported Python environment, once per window sequence.
+package runs in its own supported Python environment.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from ._native_gc_runtime import conventional_gc_runtime, current_conventional_runtime
+from ._window_workers import map_windows, window_worker_count
 from .base import ConnectivityEstimator
 from .predictive import PredictiveCapabilities
 from .registry import register_connectivity
@@ -57,6 +59,48 @@ def _package_provenance(module: Any, distribution: str) -> dict[str, Any]:
     return result
 
 
+def _import_fastcgc() -> Any:
+    try:
+        return importlib.import_module("fastCGC")
+    except ImportError as error:
+        raise ImportError("install the project's pinned fastcgc dependency for native fast GC") from error
+
+
+def _fit_fast_window(
+    segment: np.ndarray, seed: int, *, options: dict[str, Any],
+) -> tuple[np.ndarray, dict[str, Any]]:
+    module = _import_fastcgc()
+    estimator = module.FastGcStar(
+        n_perm=options["n_perm"], n_pasts=options["n_pasts"], n_lags=options["n_lags"], temporal=True,
+        method=options["method"], parallel=False, random_state=seed,
+        dependence_profile="linear", evaluation_policy="full",
+    )
+    estimator.fit(
+        segment.T, verbose=options["verbose"],
+        alpha=options["alpha"], beta=options["beta"],
+    )
+    native_matrix = estimator.get_connectivity_matrix(
+        simulation=True, alpha=options["alpha"], beta=options["beta"],
+    )
+    # The public native lag mask avoids conflating edge scores with support.
+    lagged = np.asarray(estimator.lag_adjacency_, dtype=bool)
+    if lagged.shape != (options["n_pasts"] + 1, segment.shape[1], segment.shape[1]):
+        raise RuntimeError("FastGcStar did not expose the expected lag-resolved native decisions")
+    support = lagged[1:options["n_lags"] + 1].astype(np.float64)
+    nodes = np.arange(segment.shape[1])
+    support[:, nodes, nodes] = 0.0
+    return support, {
+        "native_matrix": np.asarray(native_matrix),
+        "native_evidence": {
+            name: getattr(estimator, name) for name in _EVIDENCE_ATTRIBUTES if hasattr(estimator, name)
+        },
+        "backend_metadata": getattr(estimator, "backend_metadata_", {}),
+        "requested_seed": seed,
+        "seed_policy": "upstream_FastGcStar_random_state",
+        "minimum_attainable_shift_pvalue": 1.0 / (len(segment) - options["n_pasts"]),
+    }
+
+
 def _check_conventional_residuals(segments: np.ndarray, n_pasts: int, method: str) -> None:
     """Detect a saturated lag-one residual test before sending a multi-past CPU job."""
     _, length, nodes = segments.shape
@@ -80,6 +124,49 @@ def _check_conventional_residuals(segments: np.ndarray, n_pasts: int, method: st
                 f"{usable} usable rows, centered rank {rank}, and {residual_dimension} residual "
                 f"dimensions for a lag-one pair at n_pasts={n_pasts}"
             )
+
+
+def _conventional_environment(root: Path) -> dict[str, str]:
+    # Notebook inline backends belong to the parent environment.
+    return {
+        **os.environ,
+        "MPLBACKEND": "Agg",
+        "MPLCONFIGDIR": str(root / "matplotlib"),
+        "XDG_CACHE_HOME": str(root / "cache"),
+    }
+
+
+def _run_parallel_conventional(
+    runtime: Path, worker: Path, requests: list[tuple[Path, Path, Path]],
+) -> None:
+    numerical_limits = dict.fromkeys((
+        "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+        "BLIS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS",
+    ), "1")
+    children: list[tuple[subprocess.Popen[bytes], Path]] = []
+    try:
+        for request in requests:
+            root = request[0].parent
+            log_path = root / "worker.log"
+            environment = {**_conventional_environment(root), **numerical_limits}
+            with log_path.open("wb") as log:
+                child = subprocess.Popen(
+                    [str(runtime), str(worker), *map(str, request)],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=environment,
+                )
+                children.append((child, log_path))
+        for child, log_path in children:
+            if child.wait():
+                detail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+                raise RuntimeError(
+                    "official conventional GC runtime failed; no estimator fallback was used:\n" + detail
+                )
+    finally:
+        for child, _ in children:
+            if child.poll() is None:
+                child.kill()
+        for child, _ in children:
+            child.wait()
 
 
 class _NativeGCConnectivity(ConnectivityEstimator):
@@ -161,46 +248,14 @@ class _NativeGCConnectivity(ConnectivityEstimator):
         return self._estimate_windows(segments.segments)
 
     def _fast_windows(self, segments: np.ndarray, options: dict[str, Any]) -> np.ndarray:
-        try:
-            module = importlib.import_module("fastCGC")
-        except ImportError as error:
-            raise ImportError("install the project's pinned fastcgc dependency for native fast GC") from error
-        self._upstream_provenance = _package_provenance(module, "fastcgc")
+        self._upstream_provenance = _package_provenance(_import_fastcgc(), "fastcgc")
         self._window_diagnostics = []
         matrices = []
-        for index, segment in enumerate(segments):
-            seed = options["seed"] + index
-            estimator = module.FastGcStar(
-                n_perm=options["n_perm"], n_pasts=options["n_pasts"], n_lags=options["n_lags"], temporal=True,
-                method=options["method"], parallel=False, random_state=seed,
-                dependence_profile="linear", evaluation_policy="full",
-            )
-            estimator.fit(
-                segment.T, verbose=options["verbose"],
-                alpha=options["alpha"], beta=options["beta"],
-            )
-            native_matrix = estimator.get_connectivity_matrix(
-                simulation=True, alpha=options["alpha"], beta=options["beta"],
-            )
-            # The public native lag mask avoids conflating edge scores with support.
-            lagged = np.asarray(estimator.lag_adjacency_, dtype=bool)
-            if lagged.shape != (options["n_pasts"] + 1, segment.shape[1], segment.shape[1]):
-                raise RuntimeError("FastGcStar did not expose the expected lag-resolved native decisions")
-            support = lagged[1:options["n_lags"] + 1].astype(np.float64)
-            nodes = np.arange(segment.shape[1])
-            support[:, nodes, nodes] = 0.0
+        seeds = range(options["seed"], options["seed"] + len(segments))
+        fit = partial(_fit_fast_window, options=options)
+        for support, diagnostics in map_windows(fit, segments, seeds):
             matrices.append(support)
-            self._window_diagnostics.append({
-                "native_matrix": _jsonable(np.asarray(native_matrix)),
-                "native_evidence": {
-                    name: _jsonable(getattr(estimator, name))
-                    for name in _EVIDENCE_ATTRIBUTES if hasattr(estimator, name)
-                },
-                "backend_metadata": _jsonable(getattr(estimator, "backend_metadata_", {})),
-                "requested_seed": seed,
-                "seed_policy": "upstream_FastGcStar_random_state",
-                "minimum_attainable_shift_pvalue": 1.0 / (len(segment) - options["n_pasts"]),
-            })
+            self._window_diagnostics.append(_jsonable(diagnostics))
         return np.stack(matrices)
 
     def _conventional_windows(self, segments: np.ndarray, options: dict[str, Any]) -> np.ndarray:
@@ -217,44 +272,52 @@ class _NativeGCConnectivity(ConnectivityEstimator):
         options["upstream_module"] = str(self.cfg.extra.get("upstream_module", "causalized_gc"))
         worker = Path(__file__).with_name("_native_gc_worker.py")
         with tempfile.TemporaryDirectory(prefix="effectome-native-cgc-") as directory:
-            root = Path(directory)
-            input_path, output_path, metadata_path = (root / name for name in (
-                "input.npz", "output.npz", "metadata.json"
-            ))
-            np.savez(input_path, segments=segments, options=np.asarray(json.dumps(options)))
-            environment = {
-                **os.environ,
-                # Notebook inline backends belong to the parent environment.
-                # The isolated CPU worker imports upstream plotting code only
-                # as an implementation dependency and never displays figures.
-                "MPLBACKEND": "Agg",
-                "MPLCONFIGDIR": str(root / "matplotlib"),
-                "XDG_CACHE_HOME": str(root / "cache"),
-            }
-            session = current_conventional_runtime()
-            if session is None:
-                result = subprocess.run(
-                    [str(runtime), str(worker), str(input_path), str(output_path), str(metadata_path)],
-                    capture_output=True, text=True, check=False, env=environment,
-                )
-                if result.returncode:
-                    raise RuntimeError(
-                        "official conventional GC runtime failed; no estimator fallback was used:\n"
-                        + (result.stderr or result.stdout)[-4000:]
+            n_workers = min(len(segments), window_worker_count())
+            requests = []
+            offset = 0
+            for index, chunk in enumerate(np.array_split(segments, n_workers)):
+                root = Path(directory) / str(index)
+                root.mkdir()
+                input_path = root / "input.npz"
+                chunk_options = {**options, "seed": options["seed"] + offset}
+                np.savez(input_path, segments=chunk, options=np.asarray(json.dumps(chunk_options)))
+                requests.append((input_path, root / "output.npz", root / "metadata.json"))
+                offset += len(chunk)
+
+            if n_workers == 1:
+                request = requests[0]
+                environment = _conventional_environment(request[0].parent)
+                session = current_conventional_runtime()
+                if session is None:
+                    result = subprocess.run(
+                        [str(runtime), str(worker), *map(str, request)],
+                        capture_output=True, text=True, check=False, env=environment,
                     )
+                    if result.returncode:
+                        raise RuntimeError(
+                            "official conventional GC runtime failed; no estimator fallback was used:\n"
+                            + (result.stderr or result.stdout)[-4000:]
+                        )
+                else:
+                    session.run(runtime, worker, *request, environment)
             else:
-                session.run(runtime, worker, input_path, output_path, metadata_path, environment)
-            payload = json.loads(metadata_path.read_text())
-            self._upstream_provenance = payload["upstream_provenance"]
-            self._window_diagnostics = payload["windows"]
-            with np.load(output_path, allow_pickle=False) as output:
-                lagged = np.asarray(output["lagged_matrices"], dtype=np.float64)
-                for window in self._window_diagnostics:
-                    window["native_evidence"] = {
-                        name: output[key].tolist()
-                        for name, key in window.pop("evidence_keys").items()
-                    }
-        return lagged
+                _run_parallel_conventional(runtime, worker, requests)
+
+            lagged = []
+            self._window_diagnostics = []
+            for _, output_path, metadata_path in requests:
+                payload = json.loads(metadata_path.read_text())
+                self._upstream_provenance = payload["upstream_provenance"]
+                windows = payload["windows"]
+                with np.load(output_path, allow_pickle=False) as output:
+                    lagged.append(np.asarray(output["lagged_matrices"], dtype=np.float64))
+                    for window in windows:
+                        window["native_evidence"] = {
+                            name: output[key].tolist()
+                            for name, key in window.pop("evidence_keys").items()
+                        }
+                self._window_diagnostics.extend(windows)
+        return np.concatenate(lagged, axis=0)
 
     def _lagged_output(self) -> np.ndarray | None:
         return getattr(self, "_window_lagged", None)
