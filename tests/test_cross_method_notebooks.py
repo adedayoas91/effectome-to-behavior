@@ -34,8 +34,10 @@ def test_v2a_recordings_have_canonical_entrypoint_and_each_stage_points_to_it():
     for path, call in zip(notebook_names, expected_calls, strict=True):
         source = json.loads((root / path).read_text())["cells"]
         code = "\n".join("".join(cell["source"]) for cell in source if cell["cell_type"] == "code")
-        assert 'RUN_ID = "v2a-csl-02"' in code and call in code
+        assert 'RUN_ID = "v2a-csl-01"' in code and call in code
         assert sum(name in code for name in expected_calls) == 1
+        if path == notebook_names[0]:
+            assert "CSL_METHODS = None" in code and "method_names=CSL_METHODS" in code
     for recording in (
         root / "220119_F2_run11",
         root / "220127_F4_run2",
@@ -82,7 +84,7 @@ def test_numbered_v2a_runs_reopen_saved_fits_for_review(tmp_path, monkeypatch):
         for c in json.loads(path.read_text())["cells"]
         if c["cell_type"] == "code"
     )
-    run_id = "v2a-csl-02"
+    run_id = "v2a-csl-01"
     with pytest.raises(FileNotFoundError, match="preflight"):
         rollout.fit_v2a(repo, run_id)
     inputs = rollout.prepare_v2a(repo, run_id, recording_ids=(recording_id,))
@@ -169,8 +171,11 @@ def test_v2a_native_profile_and_complete_ranges():
     assert tuple(models) == (
         "conventional_cgc", "conventional_cgc_star", "fast_cgc", "fast_cgc_star", "pcmci",
     )
-    assert all(model.max_lag == 1 for model in models.values())
-    assert models["pcmci"].extra["tau_min"] == 1
+    assert all(model.max_lag == 2 for model in models.values())
+    assert all(model.extra["n_pasts"] == 5 for name, model in models.items() if name != "pcmci")
+    assert models["pcmci"].extra == {"tau_min": 1, "min_reference_sample": 5}
+    _, same_models = load_cross_method_profile("empirical_csl")
+    assert same_models == models
     raw = make_transition_example(TransitionExampleConfig(n_samples=640))
     raw.traces[0, 100] = np.nan
     raw.metadata["gap_intervals"] = [(220, 223)]
@@ -180,6 +185,12 @@ def test_v2a_native_profile_and_complete_ranges():
     assert contiguous.metadata["valid_ranges"] == [(45, 100), (101, 150), (150, 220), (223, 325), (326, 600)]
     assert raw.metadata["valid_ranges"] == [(45, 150), (150, 600)]
     assert contiguous.traces is raw.traces and contiguous.time is raw.time
+
+
+@pytest.mark.parametrize("selection", [(), ("fast_cgc", "fast_cgc"), ("correlation_partial",)])
+def test_empirical_csl_rejects_empty_duplicate_and_undeclared_methods(selection):
+    with pytest.raises(ValueError, match="CSL_METHODS"):
+        load_cross_method_profile("empirical_csl", method_names=selection)
 
 
 def test_v2a_comparison_uses_one_origin_and_reports_unavailable_lanes(tmp_path):

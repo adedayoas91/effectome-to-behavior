@@ -7,9 +7,11 @@ Run these notebooks in order with the project Python 3.14 `.venv` kernel.
 1. [00 · Data and timing](c_elegans/00_data_and_timing.ipynb) verifies the
    pinned input files and freezes the chronological partitions and forecast timing.
    The default uses all five worms. Set `WORM_INDICES = (0,)` for a quick pilot.
+   Set `CSL_METHODS = ("fast_cgc", "pcmci")`, for example, to fit two of the
+   five methods. Both datasets use the [shared CSL configuration](../conf/cross_method/empirical_csl.yaml).
 2. [01 · Fit and forecast](c_elegans/01_fit_and_forecast.ipynb) trains the
    shared motif-probability readout and fits conventional c-GC, conventional
-   c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ independently. Each method
+   c-GC*, fastC-GC, fastC-GC*, and PCMCI+ independently at lags 1 and 2. Each method
    has its own support, pooled and trailing local fits, and selector decisions.
 3. [02 · Score and disconnections](c_elegans/02_score_and_disconnections.ipynb)
    compares held-out multiclass Brier scores against pooled, local, decoded
@@ -38,6 +40,14 @@ forecasts give probabilities for those motifs. Forecast scores describe
 held-out annotation prediction. Optional disconnections describe probability
 shifts in the fitted model.
 
+The four GC methods construct five past states and export lags 1 and 2.
+PCMCI+ uses `tau_min=1` and `tau_max=2` and uses the sixth frame as
+the first target in each discovery window, matching the GC methods'
+usable target times. On the distributed worm and fish windows, the
+conventional CPU methods have saturated conditioning regressions at this
+setting. Notebook 01 records them as unavailable and fits the other methods
+with the declared windows. [Shared CSL configuration](../conf/cross_method/empirical_csl.yaml)
+
 Set the same `RUN_ID` in all three notebooks. The default output directory
 is `outputs/celegans-rollout/motif-csl-01/`, with `preflight.json` and
 `summary.json` at the run level. Each `worm-<index>/` directory contains a
@@ -60,14 +70,15 @@ history. Regenerate the three active notebooks with
 1. [00 · Data and timing](v2a_rsns/00_data_and_timing.ipynb) verifies the
    source files and records the selected recordings and analysis profile.
 2. [01 · Fit and forecast](v2a_rsns/01_fit_and_forecast.ipynb) fits the shared
-   training-owned manifold and five separate CSL estimators within each fish.
+   training-owned manifold and separate CSL estimators within each fish.
 3. [02 · Compare connectivity](v2a_rsns/02_compare_connectivity.ipynb) reads the
    saved graphs and scores, displays matrices at matched held-out origins, and
    exports a report for each recording.
 
-Use the same `RUN_ID` in all three notebooks. The default `v2a-csl-02`
+Use the same `RUN_ID` in all three notebooks. The default `v2a-csl-01`
 includes `220119_F2_run11` and `220127_F4_run2`. Set `SELECTED_RECORDINGS`
-or change the profile in notebook 00. The `v2a_csl` profile uses complete 60-second
+or change the profile in notebook 00. Set `CSL_METHODS` there to select
+estimators for this run. The `v2a_csl` profile uses complete 60-second
 histories. Choose `PROFILE = "development"` in notebook 00 and a separate
 run ID to use the historical eight-estimator comparison. In notebook 02,
 set `EVALUATION_EVENT` and optionally `FOCUS_ROIS` to inspect outgoing targets.

@@ -57,6 +57,31 @@ def _package_provenance(module: Any, distribution: str) -> dict[str, Any]:
     return result
 
 
+def _check_conventional_residuals(segments: np.ndarray, n_pasts: int, method: str) -> None:
+    """Detect a saturated lag-one residual test before sending a multi-past CPU job."""
+    _, length, nodes = segments.shape
+    usable = length - n_pasts
+    if n_pasts == 1 or nodes < 2:
+        return
+    # Source zero at lag one, target one at lag zero. Conventional c-GC also
+    # removes the source's contemporaneous state from its conditioning set.
+    removed = [1, nodes] if method == "cgc_star" else [0, 1, nodes]
+    n_controls = (n_pasts + 1) * nodes - len(removed)
+    if usable - n_controls - 1 >= 2:
+        return
+    for index, segment in enumerate(segments):
+        shifted = np.concatenate([segment[n_pasts - lag:length - lag] for lag in range(n_pasts + 1)], axis=1)
+        controls = np.delete(shifted, removed, axis=1)
+        rank = int(np.linalg.matrix_rank(controls - controls.mean(axis=0)))
+        residual_dimension = usable - rank - 1
+        if residual_dimension < 2:
+            raise ValueError(
+                f"conventional GC conditioning is saturated in window {index}: "
+                f"{usable} usable rows, centered rank {rank}, and {residual_dimension} residual "
+                f"dimensions for a lag-one pair at n_pasts={n_pasts}"
+            )
+
+
 class _NativeGCConnectivity(ConnectivityEstimator):
     directed = True
     weighted = False
@@ -69,14 +94,16 @@ class _NativeGCConnectivity(ConnectivityEstimator):
         return PredictiveCapabilities(independent_window=True, neural_forecast=False)
 
     def _options(self) -> dict[str, Any]:
-        if self.cfg.max_lag != 1:
-            raise ValueError("native four-method GC comparison supports max_lag=1 only")
         if self.cfg.max_lag_seconds is not None and "lag_contract" not in self.cfg.extra:
             raise ValueError("resolve duration-based native GC lags with the recording fps first")
         if self.cfg.absolute:
             raise ValueError("native GC support requires absolute=False; its decisions are unsigned")
         if not 0.0 <= self.cfg.threshold <= 1.0:
             raise ValueError("a binary support threshold must lie in [0, 1]")
+        n_lags = self.cfg.max_lag
+        n_pasts = self.cfg.extra.get("n_pasts", n_lags)
+        if type(n_lags) is not int or type(n_pasts) is not int or not 1 <= n_lags <= n_pasts:
+            raise ValueError("native GC requires integer lag orders with 1 <= max_lag <= n_pasts")
         options: dict[str, Any] = {
             "alpha": float(self.cfg.alpha),
             "beta": float(self.cfg.extra.get("beta", 0.005)),
@@ -84,6 +111,8 @@ class _NativeGCConnectivity(ConnectivityEstimator):
             "seed": int(self.cfg.extra.get("seed", 0)),
             "verbose": int(self.cfg.extra.get("verbose", 0)),
             "method": self.upstream_method,
+            "n_lags": n_lags,
+            "n_pasts": n_pasts,
         }
         if not 0.0 <= options["alpha"] <= 1.0 or not 0.0 <= options["beta"] <= 1.0:
             raise ValueError("native GC alpha and beta must lie in [0, 1]")
@@ -100,10 +129,13 @@ class _NativeGCConnectivity(ConnectivityEstimator):
             raise ValueError("native GC requires nonempty windows shaped (window, time>=3, neuron)")
         if not np.isfinite(segments).all():
             raise ValueError("native GC requires finite input; no local imputation is performed")
+        usable_samples = segments.shape[1] - options["n_pasts"]
+        if usable_samples < 2:
+            raise ValueError("native GC requires at least two usable samples after n_pasts")
         if not self.conventional:
             # Upstream full circular-shift tests have minimum p=1/(T-n_pasts).
             # Reject impossible discovery thresholds instead of reporting a silent empty graph.
-            minimum_pvalue = 1.0 / (segments.shape[1] - 1)
+            minimum_pvalue = 1.0 / usable_samples
             if min(options["alpha"], options["beta"]) < minimum_pvalue:
                 raise ValueError(
                     f"native fast GC thresholds are below the attainable complete-shift p-value "
@@ -111,15 +143,16 @@ class _NativeGCConnectivity(ConnectivityEstimator):
                     "increase context length or use declared attainable thresholds"
                 )
         if self.conventional:
-            matrices = self._conventional_windows(segments, options)
+            _check_conventional_residuals(segments, options["n_pasts"], options["method"])
+            lagged = self._conventional_windows(segments, options)
         else:
-            matrices = self._fast_windows(segments, options)
-        if matrices.shape != (len(segments), segments.shape[2], segments.shape[2]):
-            raise RuntimeError("upstream GC support does not align with window/neuron axes")
-        if not np.isin(matrices, [0, 1]).all():
+            lagged = self._fast_windows(segments, options)
+        if lagged.shape != (len(segments), options["n_lags"], segments.shape[2], segments.shape[2]):
+            raise RuntimeError("upstream GC support does not align with window, lag, and neuron axes")
+        if not np.isin(lagged, [0, 1]).all():
             raise RuntimeError("upstream GC adapter returned nonbinary support")
-        self._window_lagged = matrices[:, None, :, :].copy()
-        return matrices
+        self._window_lagged = lagged
+        return lagged.any(axis=1).astype(np.float64)
 
     def estimate(self, segment: np.ndarray) -> np.ndarray:
         return self._estimate_windows(np.asarray(segment)[None, :, :])[0]
@@ -138,7 +171,7 @@ class _NativeGCConnectivity(ConnectivityEstimator):
         for index, segment in enumerate(segments):
             seed = options["seed"] + index
             estimator = module.FastGcStar(
-                n_perm=options["n_perm"], n_pasts=1, n_lags=1, temporal=True,
+                n_perm=options["n_perm"], n_pasts=options["n_pasts"], n_lags=options["n_lags"], temporal=True,
                 method=options["method"], parallel=False, random_state=seed,
                 dependence_profile="linear", evaluation_policy="full",
             )
@@ -151,10 +184,11 @@ class _NativeGCConnectivity(ConnectivityEstimator):
             )
             # The public native lag mask avoids conflating edge scores with support.
             lagged = np.asarray(estimator.lag_adjacency_, dtype=bool)
-            if lagged.shape != (2, segment.shape[1], segment.shape[1]):
-                raise RuntimeError("FastGcStar did not expose the expected tau0/tau1 native decisions")
-            support = lagged[1].astype(np.float64)
-            np.fill_diagonal(support, 0.0)
+            if lagged.shape != (options["n_pasts"] + 1, segment.shape[1], segment.shape[1]):
+                raise RuntimeError("FastGcStar did not expose the expected lag-resolved native decisions")
+            support = lagged[1:options["n_lags"] + 1].astype(np.float64)
+            nodes = np.arange(segment.shape[1])
+            support[:, nodes, nodes] = 0.0
             matrices.append(support)
             self._window_diagnostics.append({
                 "native_matrix": _jsonable(np.asarray(native_matrix)),
@@ -165,7 +199,7 @@ class _NativeGCConnectivity(ConnectivityEstimator):
                 "backend_metadata": _jsonable(getattr(estimator, "backend_metadata_", {})),
                 "requested_seed": seed,
                 "seed_policy": "upstream_FastGcStar_random_state",
-                "minimum_attainable_shift_pvalue": 1.0 / (len(segment) - 1),
+                "minimum_attainable_shift_pvalue": 1.0 / (len(segment) - options["n_pasts"]),
             })
         return np.stack(matrices)
 
@@ -214,26 +248,29 @@ class _NativeGCConnectivity(ConnectivityEstimator):
             self._upstream_provenance = payload["upstream_provenance"]
             self._window_diagnostics = payload["windows"]
             with np.load(output_path, allow_pickle=False) as output:
-                matrices = np.asarray(output["matrices"], dtype=np.float64)
+                lagged = np.asarray(output["lagged_matrices"], dtype=np.float64)
                 for window in self._window_diagnostics:
                     window["native_evidence"] = {
                         name: output[key].tolist()
                         for name, key in window.pop("evidence_keys").items()
                     }
-        return matrices
+        return lagged
 
     def _lagged_output(self) -> np.ndarray | None:
         return getattr(self, "_window_lagged", None)
 
     def _diagnostics(self, segments, mats):
         diagnostics = super()._diagnostics(segments, mats)
+        max_lag = self.cfg.max_lag
         diagnostics.update({
             "signed": False,
             "backend": "conventional_cgc" if self.conventional else "fastcgc",
             "support_variant": self.upstream_method,
             "support_kind": "native_upstream_decision",
-            "primary_tau_policy": "lagged_only_tau_1",
-            "native_lag_selection": "tau1; tau0 excluded; self-edges excluded",
+            "primary_tau_policy": "lagged_only_tau_1" if max_lag == 1 else "lagged_only_tau_ge_1",
+            "native_lag_selection": f"positive lags 1 through {max_lag}; self-edges excluded",
+            "n_pasts": self.cfg.extra.get("n_pasts", max_lag),
+            "n_lags": max_lag,
             "neural_forecast": False,
             "directed_drive_available": False,
             "upstream_provenance": self._upstream_provenance,

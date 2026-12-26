@@ -71,6 +71,8 @@ const ui = {
   matrixLink: byId("matrix-link"),
   matrixLayout: byId("matrix-layout"),
   effectomeFit: byId("effectome-fit"),
+  effectomeLag: byId("effectome-lag"),
+  effectomeLagLabel: byId("effectome-lag-label"),
   effectomeZoom: byId("effectome-zoom"),
   effectomeReset: byId("effectome-reset"),
   effectomeLegend: byId("effectome-legend"),
@@ -111,6 +113,7 @@ const state = {
   dynamicsTimeline: [],
   effectome: null,
   comparisonEffectome: null,
+  effectomeResponse: null,
   matrixCell: null,
   matrixEmphasis: null,
   matrixGeometry: null,
@@ -659,18 +662,30 @@ function fitName(result) {
 }
 
 function showEffectome(result, compared) {
+  state.effectomeResponse = { result, compared };
   const n = state.worm.neurons.length;
-  const toFit = (payload, method) => ({
-    origin: payload.origin,
-    method,
-    label: payload.method_label || methodLabel(method),
-    model: fitName(payload),
-    edges: payload.effectome,
-    weights: new Map(payload.effectome.map(([row, column, weight]) => [row * n + column, weight])),
-  });
+  const lagCount = Math.max(result.effectome_by_lag?.length ?? 1, compared?.effectome_by_lag?.length ?? 1);
+  const lag = Math.min(Number(ui.effectomeLag.value) || 1, lagCount);
+  if (ui.effectomeLag.options.length !== lagCount) {
+    ui.effectomeLag.replaceChildren(...Array.from({ length: lagCount }, (_, index) =>
+      new Option(index === 0 ? "1 frame" : `${index + 1} frames`, String(index + 1))));
+  }
+  ui.effectomeLag.value = String(lag);
+  const toFit = (payload, method) => {
+    const edges = (payload.effectome_by_lag ?? [payload.effectome])[lag - 1];
+    return {
+      origin: payload.origin,
+      method,
+      label: payload.method_label || methodLabel(method),
+      model: fitName(payload),
+      hasLag: Boolean(edges),
+      edges: edges ?? [],
+      weights: new Map((edges ?? []).map(([row, column, weight]) => [row * n + column, weight])),
+    };
+  };
   state.effectome = toFit(result, state.method);
   state.comparisonEffectome = compared ? toFit(compared, state.comparator) : null;
-  const magnitudes = [...result.effectome, ...(compared?.effectome ?? [])]
+  const magnitudes = [...state.effectome.edges, ...(state.comparisonEffectome?.edges ?? [])]
     .map(([, , weight]) => Math.abs(weight)).filter((weight) => weight !== 0).sort((a, b) => a - b);
   const limit = magnitudes[Math.ceil(0.9 * magnitudes.length) - 1] ?? 0;
   state.effectome.limit = limit;
@@ -698,8 +713,9 @@ function renderComparison(primary, compared) {
   const overlap = union
     ? `${shared} shared directed edges out of ${union} · ${(100 * shared / union).toFixed(1)}% overlap`
     : "Both supports are empty";
+  const lagLabel = ui.effectomeLag.options.length > 1 ? `Lag ${ui.effectomeLag.value} · ` : "";
   ui.comparisonSummary.textContent =
-    `${overlap} · Outgoing edges removed ${primary.removed_edges} vs ${compared.removed_edges}`;
+    `${lagLabel}${overlap} · Outgoing edges removed ${primary.removed_edges} vs ${compared.removed_edges}`;
   const brierText = [
     [effectome.label, primary.brier?.selected],
     [comparisonEffectome.label, compared.brier?.selected],
@@ -742,6 +758,7 @@ function describeEffectomeCell() {
     return;
   }
   const describe = (fit) => {
+    if (!fit.hasLag) return "Lag unavailable";
     const weight = fit.weights.get(row * neurons.length + column);
     if (weight === undefined) return "Outside fitted support";
     const disabled = state.off.has(neurons[row].id) ? " (0 in this intervention)" : "";
@@ -757,6 +774,7 @@ function drawEffectome() {
   const fit = state.effectome;
   const compared = state.comparisonEffectome;
   ui.effectomeFit.hidden = ui.effectomeLegend.hidden = !fit;
+  ui.effectomeLagLabel.hidden = ui.effectomeLag.hidden = !fit || ui.effectomeLag.options.length < 2;
   ui.effectomeEmphasis.hidden = !fit || state.matrixEmphasis === null;
   ui.effectomeZoom.disabled = !fit;
   ui.effectomeReset.disabled = !fit || ui.effectomeZoom.value === "1";
@@ -1345,6 +1363,13 @@ ui.dynamicsMotif.addEventListener("change", resetDynamics);
 ui.dynamicsExploratory.addEventListener("change", resetDynamics);
 ui.dynamicsLead.addEventListener("input", () => selectDynamicsLead(Number(ui.dynamicsLead.value)));
 ui.dynamicsCanvas.addEventListener("click", pickDynamicsLead);
+ui.effectomeLag.addEventListener("change", () => {
+  if (!state.effectome || !state.effectomeResponse) return;
+  const { result } = state.effectomeResponse;
+  const compared = state.comparisonEffectome ? state.effectomeResponse.compared : null;
+  showEffectome(result, compared);
+  if (compared && !ui.comparisonResults.hidden) renderComparison(result, compared);
+});
 ui.effectomeZoom.addEventListener("change", () => setEffectomeZoom(ui.effectomeZoom.value));
 ui.effectomeReset.addEventListener("click", () => setEffectomeZoom("1"));
 for (const canvas of [ui.effectomeCanvas, ui.comparisonCanvas]) {

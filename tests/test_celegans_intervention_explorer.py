@@ -12,6 +12,7 @@ import pytest
 
 from effectome.data_module.schema import NeuralRecording, RecordingIdentity
 from effectome.experiments.behavior_readout import FrozenDenseLayer
+from effectome.experiments.behavior_rollout_timing_kernels import fit_timing_mechanisms, timing_forecasts
 from effectome.experiments.behavior_transition_graphs import fit_transition_mechanism
 from effectome.experiments.celegans_motif_readout import MotifReadout
 from effectome.experiments.celegans_rollout_data import plan_worm
@@ -202,6 +203,68 @@ def test_explorer_group_cut_replays_one_joint_forecast(saved_forecast, position,
     assert np.max(np.abs(group["delta_pp"])) > 0.01
     assert trial.explorer.intervene(_WORM, origin, [2, 41]) == group
     assert trial.explorer.intervene(_WORM, origin, []) == baseline
+
+
+def test_explorer_replays_mixed_pooled_local_two_lag_forecasts_and_plot(saved_forecast):
+    trial = saved_forecast
+    replay = trial.explorer._worm(_WORM, None)
+    case = json.loads(trial.case.read_text())
+    mask = np.zeros((2, len(_ROIS), len(_ROIS)), dtype=bool)
+    mask[0, 0, 1] = mask[1, 0, 2] = mask[1, 2, 1] = True
+    training = replay.plan.training_stop
+    penalty = trial.explorer.settings["rollout"]["ridge_alpha"]
+    pooled, = fit_timing_mechanisms(trial.neural[:training][None], mask, penalty)
+    assert pooled.n_lags == 2
+    assert pooled.metadata["fit_pairs"] == training - 2
+    assert np.array_equal(pooled.cross_weights != 0, mask)
+    histories = np.stack([
+        trial.neural[origin + 1 - replay.plan.history : origin + 1] for origin in trial.origin
+    ])
+    local = fit_timing_mechanisms(histories, mask, penalty)
+    models = tuple(model if use_local else pooled for model, use_local in zip(
+        local, case["selected_local"], strict=True,
+    ))
+    factual = timing_forecasts(
+        models, histories[:, -2:], trial.origin, trial.readout, trial.config, output_width=3,
+    )
+    case["pooled_fit"] = asdict(pooled)
+    case["forecasts"]["selected"] = factual
+    _write_json(trial.case, case)
+
+    explorer = explorer_module.Explorer(trial.explorer.repo, trial.explorer.run_root)
+    for position, model in enumerate(models):
+        origin = int(trial.origin[position])
+        intact = explorer.intervene(_WORM, origin, [])
+        intervention = explorer.intervene(_WORM, origin, [_ROIS[0]])
+        assert intervention["removed_edges"] == 2
+        assert len(intact["effectome_by_lag"]) == 2
+        for lag, edges in enumerate(intact["effectome_by_lag"]):
+            sources, targets = np.nonzero(mask[lag])
+            np.testing.assert_array_equal(np.asarray(edges)[:, :2], np.column_stack((sources, targets)))
+            np.testing.assert_allclose(
+                np.asarray(edges)[:, 2], model.cross_weights[lag, sources, targets], atol=1e-12, rtol=0,
+            )
+        np.testing.assert_allclose(intact["factual"], factual[position], atol=1e-12, rtol=0)
+
+        # Independently advance both lag slots using precisely the same innovations.
+        rng = np.random.default_rng(np.random.SeedSequence([trial.config.seed, origin]))
+        cross = model.cross_weights.copy()
+        cross[:, 0, :] = 0.0
+        previous, current = np.broadcast_to(histories[position, -2:, None], (2, trial.config.n_rollouts, 3))
+        paths = []
+        for _ in range(trial.config.horizon):
+            following = (
+                model.intercept + current * model.self_weights[0] + previous * model.self_weights[1]
+                + np.tanh(current) @ cross[0] + np.tanh(previous) @ cross[1]
+                + rng.normal(size=current.shape) * model.noise_scale
+            )
+            previous, current = current, following
+            paths.append(trial.readout.predict(current))
+        wanted = np.stack(paths[-trial.config.target_length:]).mean(axis=(0, 1))
+        np.testing.assert_allclose(intervention["disconnected"], wanted, atol=1e-12, rtol=0)
+
+    dynamics = explorer.dynamics(_WORM, int(trial.origin[0]), [_ROIS[0]], 1, exploratory=True)
+    assert len(dynamics["timeline"]) == trial.config.horizon
 
 
 def test_explorer_compares_estimator_artifacts_at_the_same_origin_and_roi(saved_forecast):

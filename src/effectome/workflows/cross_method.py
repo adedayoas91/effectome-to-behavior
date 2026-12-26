@@ -70,15 +70,21 @@ class CrossMethodConfig:
 
 
 def load_cross_method_profile(
-    profile: str = "development", *, config_root: str | Path | None = None
+    profile: str = "development",
+    *,
+    config_root: str | Path | None = None,
+    method_names: Sequence[str] | None = None,
 ) -> tuple[CrossMethodConfig, dict[str, ConnectivityConfig]]:
-    """Load declared settings, preserving historical eight-lane profiles."""
+    """Load the selected subset of a declared estimator profile."""
     from omegaconf import OmegaConf
 
-    if profile not in {"smoke", "development", "csl_sanity", "v2a_csl"}:
-        raise ValueError("profile must be smoke, development, csl_sanity or v2a_csl")
+    if profile not in {"smoke", "development", "csl_sanity", "empirical_csl", "v2a_csl"}:
+        raise ValueError("profile must be smoke, development, csl_sanity or empirical_csl")
     root = Path(config_root) if config_root else Path(__file__).resolve().parents[3] / "conf"
-    values = OmegaConf.to_container(OmegaConf.load(root / "cross_method" / f"{profile}.yaml"), resolve=True)
+    path = root / "cross_method" / f"{profile}.yaml"
+    if profile == "v2a_csl" and not path.is_file():
+        path = path.with_name("empirical_csl.yaml")
+    values = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
     required = {"comparison", "connectivity_overrides"}
     if not isinstance(values, dict) or not required <= set(values) <= required | {"methods"}:
         raise ValueError("cross-method profile requires comparison and connectivity_overrides")
@@ -92,6 +98,15 @@ def load_cross_method_profile(
         or set(lanes) - set(METHOD_FAMILIES)
     ):
         raise ValueError("profile methods must be a nonempty unique list of known lanes")
+    if method_names is not None:
+        if (
+            isinstance(method_names, str)
+            or not method_names
+            or any(not isinstance(name, str) or name not in lanes for name in method_names)
+            or len(set(method_names)) != len(method_names)
+        ):
+            raise ValueError(f"CSL_METHODS must select distinct methods from {lanes}.")
+        lanes = [name for name in lanes if name in method_names]
     methods = {}
     for lane in lanes:
         name = "correlation" if lane == "correlation_partial" else lane

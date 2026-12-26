@@ -7,7 +7,7 @@ from pathlib import Path
 from notebooks._build_notebooks import code_cell, markdown_cell, write_notebook
 
 ROOT = Path(__file__).resolve().parent / "v2a_rsns"
-RUN_SETTINGS = 'RUN_ID = "v2a-csl-02"\n'
+RUN_SETTINGS = 'RUN_ID = "v2a-csl-01"\n'
 
 
 def write_v2a_rollout(root: Path = ROOT) -> None:
@@ -20,8 +20,11 @@ def write_v2a_rollout(root: Path = ROOT) -> None:
                 "Choose the recordings and profile here. Keep identified emitter and receiver ROIs in",
                 "ICA order and drop flagged frames from fluorescence and aligned tail angle. Original",
                 "timestamps and frame indices keep lagged windows within contiguous recording stretches.",
-                "The default comparison uses complete 60-second histories. Choose `development`",
-                "for the historical eight-estimator profile. Use a fresh run ID when changing the setup.",
+                "The default uses complete 60-second histories and retains lags 1 and 2.",
+                "Choose `development` for the historical eight-estimator profile.",
+                "Set `CSL_METHODS` to a subset of the selected profile's methods.",
+                "The default uses the [shared method list](../../conf/cross_method/empirical_csl.yaml).",
+                "Use a fresh run ID when changing the setup.",
             ),
             code_cell(
                 '''from IPython.display import display
@@ -34,10 +37,12 @@ from notebooks._v2a_rollout import RECORDING_IDS, prepare_v2a
                 + RUN_SETTINGS
                 + '''PROFILE = "v2a_csl"
 SELECTED_RECORDINGS = RECORDING_IDS  # Select a subset as a tuple of recording IDs.
+CSL_METHODS = None  # Use all methods in the profile. Example for v2a_csl: ("fast_cgc", "pcmci")
 GROUPS = {}  # Optional: {recording_id: {group_name: [recording-local ROI IDs]}}
 
 summary = prepare_v2a(
-    PROJECT_ROOT, RUN_ID, recording_ids=SELECTED_RECORDINGS, profile=PROFILE, groups=GROUPS
+    PROJECT_ROOT, RUN_ID, recording_ids=SELECTED_RECORDINGS, profile=PROFILE,
+    method_names=CSL_METHODS, groups=GROUPS,
 )
 display(DataFrame(summary))
 '''
@@ -88,6 +93,7 @@ display(DataFrame(fit_v2a(PROJECT_ROOT, RUN_ID, force=FORCE)))
                 "The four native GC matrices contain binary edge decisions. PCMCI+ stores signed MCI",
                 "dependence statistics. The plot compares selected support, and retains the native values",
                 "in the underlying fitted checkpoint. Omission scores measure predictive contributions.",
+                "Use `GRAPH_LAG` to view the matrix for one lag in frames.",
             ),
             code_cell(
                 '''from IPython.display import display
@@ -101,6 +107,7 @@ from notebooks._v2a_rollout import saved_v2a_fits
 '''
                 + RUN_SETTINGS
                 + '''EVALUATION_EVENT = 0  # Zero-based index among held-out events in each recording.
+GRAPH_LAG = None  # None shows all retained lags. Choose 1 or 2 for a single lag.
 FOCUS_ROIS = {}  # Optional: {recording_id: recording-local ROI ID as a string}
 '''
             ),
@@ -108,7 +115,7 @@ FOCUS_ROIS = {}  # Optional: {recording_id: recording-local ROI ID as a string}
                 '''for recording_id, report, destination in saved_v2a_fits(PROJECT_ROOT, RUN_ID):
     print(recording_id)
     focus_roi = FOCUS_ROIS.get(recording_id)
-    figure, matrix_scores = compare_v2a_connectivity(report, EVALUATION_EVENT, focus_roi)
+    figure, matrix_scores = compare_v2a_connectivity(report, EVALUATION_EVENT, focus_roi, graph_lag=GRAPH_LAG)
     display(figure)
     display(DataFrame(matrix_scores))
     if focus_roi is not None:
@@ -126,7 +133,8 @@ FOCUS_ROIS = {}  # Optional: {recording_id: recording-local ROI ID as a string}
         for method, result in report["methods"].items()
     }
     paths = write_cross_method_report({**report, "methods": summaries}, destination)
-    figure_path = destination / f"connectivity-event-{EVALUATION_EVENT}.png"
+    lag_suffix = f"-lag-{GRAPH_LAG}" if GRAPH_LAG is not None else ""
+    figure_path = destination / f"connectivity-event-{EVALUATION_EVENT}{lag_suffix}.png"
     figure.savefig(figure_path, dpi=160)
     for path in (*paths, figure_path):
         print("Saved", path)

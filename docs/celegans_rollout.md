@@ -3,7 +3,7 @@
 The empirical pilot transfers the pooled and local neural mechanisms and
 completed-forecast selector from the synthetic rollout. Each NoStim worm gets
 a shared behavioral readout and separate fits for conventional c-GC,
-conventional c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ with ParCorr.
+conventional c-GC*, fastC-GC, fastC-GC*, and PCMCI+ with ParCorr.
 The recordings
 have different neuron sets and sampling rates, and their supplied targets
 are eight neural-derived fictive motor motifs. The score measures prediction
@@ -57,8 +57,24 @@ of those annotations from held-out fluorescence histories. [NoStim source](https
 
 ## Compare the connectivity estimates
 
-Each method estimates its own directed lag-one support on the same training
-windows. For each native support, fit the same signed additive mechanism
+The C. elegans and V2a-RSN notebooks use the same estimator settings and
+native backends. C. elegans uses the directed PCMCI+ edges to select
+mechanism terms. V2a-RSN uses the signed MCI statistics for its
+shared-transition features. [Shared CSL configuration](../conf/cross_method/empirical_csl.yaml)
+
+Each method estimates separate directed supports at lags 1 and 2 on the same
+training windows. The four GC methods construct five past states
+(`n_pasts=5`) and retain two lags (`n_lags=2`). PCMCI+ searches lags 1–2 and
+uses reference points from the sixth frame onward, aligning the tested
+target samples with GC while retaining Tigramite's native lagged conditioning.
+[Tigramite data frame and cutoff](https://jakobrunge.github.io/tigramite/index.html)
+
+The current empirical windows saturate the conventional CPU methods' unregularized
+conditioning regressions with five past states. Fits that fail the residual check
+are recorded as unavailable. Both fast variants use the upstream regularized
+residual calculation.
+
+For each native support, fit the same two-lag signed additive mechanism
 and apply the same forecast policy. We preserve any agreement or differences
 in the learned supports, including empty outgoing rows. The rollout comparison
 uses the original ROI order, readout, origins, and standardized innovations.
@@ -97,7 +113,8 @@ different neurons. Run a single worm for a named ROI comparison.
 Use a new `RUN_ID` if the chosen recordings, data path, implementation, or
 settings change. To refit a run made with the 1,000-iteration cap, set a
 fresh ID such as `motif-rollout-02` in all three notebooks and start at 00.
-Open the five-method run in the explorer with `--run-id motif-csl-01`
+Set `CSL_METHODS` in notebook 00 to select a subset for a run.
+Open the default run in the explorer with `--run-id motif-csl-01`
 or the new ID used in notebooks 00–02. Re-running notebook 01 under the same
 protocol reuses the completed forecasts per method. The notebook outputs are
 JSON and CSV under `outputs/celegans-rollout/<RUN_ID>/`. Git history retains

@@ -34,6 +34,16 @@ def _support(values: np.ndarray, n_nodes: int) -> np.ndarray:
     return mask.copy()
 
 
+def _lag_support(values: np.ndarray, n_nodes: int) -> np.ndarray:
+    """Validate a legacy mask or a stack with lag one first."""
+    mask = np.asarray(values)
+    if mask.ndim == 2:
+        return _support(mask, n_nodes)
+    if mask.ndim != 3 or len(mask) < 2:
+        raise ValueError("lagged support must contain at least two square parent masks")
+    return np.stack([_support(lag, n_nodes) for lag in mask])
+
+
 def _disconnected(values: Sequence[int], n_nodes: int) -> tuple[int, ...]:
     if isinstance(values, (str, bytes)):
         raise ValueError("disconnected sources must be integer node indices")
@@ -67,7 +77,7 @@ class MechanismFitConfig:
 
 @dataclass(frozen=True)
 class AdditiveMechanism:
-    """Raw-unit parameters; cross-weight rows are sources and columns are targets."""
+    """Raw-unit parameters with source-by-target cross weights and optional lag axis."""
 
     intercept: np.ndarray
     self_weights: np.ndarray
@@ -81,12 +91,18 @@ class AdditiveMechanism:
         if intercept.ndim != 1 or intercept.size == 0:
             raise ValueError("intercept must identify a nonempty node axis")
         n_nodes = len(intercept)
-        mask = _support(self.support, n_nodes)
+        mask = _lag_support(self.support, n_nodes)
         arrays = {"intercept": intercept, "self_weights": np.asarray(self.self_weights, dtype=float),
                   "cross_weights": np.asarray(self.cross_weights, dtype=float),
                   "noise_scale": np.asarray(self.noise_scale, dtype=float)}
+        expected_shapes = {
+            "intercept": (n_nodes,),
+            "self_weights": mask.shape[:-1],
+            "cross_weights": mask.shape,
+            "noise_scale": (n_nodes,),
+        }
         for name, array in arrays.items():
-            expected = (n_nodes, n_nodes) if name == "cross_weights" else (n_nodes,)
+            expected = expected_shapes[name]
             if array.shape != expected or not np.isfinite(array).all():
                 raise ValueError(f"{name} must be finite with shape {expected}")
         if np.any(arrays["noise_scale"] < 0):
@@ -99,19 +115,42 @@ class AdditiveMechanism:
             object.__setattr__(self, name, frozen)
         object.__setattr__(self, "metadata", dict(self.metadata))
 
+    @property
+    def n_lags(self) -> int:
+        return self.support.shape[0] if self.support.ndim == 3 else 1
+
+    @property
+    def state_shape(self) -> tuple[int, ...]:
+        nodes = len(self.intercept)
+        return (nodes,) if self.n_lags == 1 else (self.n_lags, nodes)
+
+    def initial_state(self, history: np.ndarray) -> np.ndarray:
+        """Take the terminal observation or terminal history in chronological order."""
+        if self.n_lags == 1:
+            return history[..., -1, :]
+        return history[..., -self.n_lags :, :]
+
     def mean(self, states: np.ndarray, disconnected: Sequence[int] = ()) -> np.ndarray:
         values = np.asarray(states, dtype=float)
         n_nodes = len(self.intercept)
-        if values.ndim < 1 or values.shape[-1] != n_nodes or not values.size or not np.isfinite(values).all():
-            raise ValueError("states must be nonempty, finite and end in the mechanism node axis")
+        shape = self.state_shape
+        if values.shape[-len(shape) :] != shape or not values.size or not np.isfinite(values).all():
+            raise ValueError(f"states must be nonempty, finite and end in dimensions {shape}")
         removed = _disconnected(disconnected, n_nodes)
         weights = self.cross_weights
         if removed:
             weights = weights.copy()
-            weights[list(removed)] = 0.0
+            weights[..., list(removed), :] = 0.0
         try:
             with np.errstate(over="raise", invalid="raise"):
-                result = self.intercept + values * self.self_weights + np.tanh(values) @ weights
+                if self.n_lags == 1:
+                    result = self.intercept + values * self.self_weights + np.tanh(values) @ weights
+                else:
+                    past = values[..., ::-1, :]
+                    own_history = (past * self.self_weights).sum(axis=-2)
+                    activity = np.tanh(past).reshape(*past.shape[:-2], -1)
+                    cross_history = activity @ weights.reshape(-1, n_nodes)
+                    result = self.intercept + own_history + cross_history
         except FloatingPointError as error:
             raise ValueError("mechanism mean became nonfinite; no clipping is applied") from error
         if not np.isfinite(result).all():

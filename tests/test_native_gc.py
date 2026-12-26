@@ -34,10 +34,13 @@ def upstream_fast(monkeypatch):
             self.data = data.copy()
             self.thresholds = kwargs
             n = data.shape[0]
-            self.lag_adjacency_ = np.zeros((2, n, n), dtype=bool)
+            self.lag_adjacency_ = np.zeros((self.options["n_pasts"] + 1, n, n), dtype=bool)
             self.lag_adjacency_[0, 1, 0] = True  # tau0 must never leak into export
             self.lag_adjacency_[1, 0, 1] = True
             self.lag_adjacency_[1, 0, 0] = True  # self-edges are outside effectome export
+            if self.options["n_pasts"] >= 3:
+                self.lag_adjacency_[2, 1, 0] = True
+                self.lag_adjacency_[3, 0, 2] = True
             self.marginal_pvalue_ = np.full((2 * n, n), 0.02)
             self.conditional_pvalue_ = np.full((2 * n, n), 0.03)
             self.backend_metadata_ = {"test": "external-test-double"}
@@ -110,9 +113,31 @@ def test_native_support_has_no_neural_forecast_or_projected_drive(windows, upstr
 
 @pytest.mark.parametrize("name", ["fast_cgc", "conventional_cgc"])
 def test_native_common_lag_contract_is_explicit(name):
-    estimator = ConnectivityFactory(ConnectivityConfig(name=name, max_lag=2))
-    with pytest.raises(ValueError, match="max_lag=1"):
+    estimator = ConnectivityFactory(ConnectivityConfig(name=name, max_lag=2, extra={"n_pasts": 1}))
+    with pytest.raises(ValueError, match="max_lag <= n_pasts"):
         estimator.estimate(np.ones((40, 2)))
+
+
+def test_fast_two_exported_lags_use_five_past_states(windows, upstream_fast):
+    estimator = ConnectivityFactory(ConnectivityConfig(
+        name="fast_cgc", max_lag=2, alpha=0.1, extra={"n_pasts": 5, "beta": 0.1},
+    ))
+    series = estimator.run(windows)
+    assert upstream_fast[0].options["n_pasts"] == 5
+    assert upstream_fast[0].options["n_lags"] == 2
+    lagged = series.lagged_matrices
+    assert lagged.shape[1] == 2
+    assert np.argwhere(lagged[0]).tolist() == [[0, 0, 1], [1, 1, 0]]
+    np.testing.assert_array_equal(series.matrices, lagged.any(axis=1))
+    assert series.diagnostics["n_pasts"] == 5
+
+
+@pytest.mark.parametrize("name", ["conventional_cgc", "conventional_cgc_star"])
+def test_conventional_multiple_pasts_reject_saturated_residuals(name):
+    estimator = ConnectivityFactory(ConnectivityConfig(name=name, max_lag=2, extra={"n_pasts": 5}))
+    history = np.random.default_rng(42).normal(size=(40, 8))
+    with pytest.raises(ValueError, match="conditioning is saturated.*0 residual"):
+        estimator.estimate(history)
 
 
 def test_missing_conventional_runtime_is_an_explicit_failure(tmp_path):
@@ -129,12 +154,13 @@ def test_conventional_requires_actual_upstream_permutations():
         estimator.estimate(np.ones((256, 2)))
 
 
-def test_fast_rejects_unattainable_complete_shift_threshold_before_fitting(upstream_fast):
+@pytest.mark.parametrize(("length", "n_pasts"), [(128, 1), (204, 5)])
+def test_fast_rejects_unattainable_complete_shift_threshold_before_fitting(upstream_fast, length, n_pasts):
     estimator = ConnectivityFactory(ConnectivityConfig(
-        name="fast_cgc", alpha=0.01, extra={"beta": 0.005},
+        name="fast_cgc", alpha=0.01, extra={"beta": 0.005, "n_pasts": n_pasts},
     ))
     with pytest.raises(ValueError, match="attainable complete-shift p-value floor"):
-        estimator.estimate(np.ones((128, 2)))
+        estimator.estimate(np.ones((length, 2)))
     assert not upstream_fast
 
 
@@ -159,7 +185,9 @@ def test_conventional_sequence_uses_one_subprocess_and_preserves_evidence(
         assert options["upstream_module"] == "causalized_gc"
         matrices = np.zeros((len(segments), segments.shape[2], segments.shape[2]))
         matrices[:, 0, 1] = 1
-        np.savez(command[3], matrices=matrices, evidence=np.array([[0.01]]))
+        np.savez(
+            command[3], matrices=matrices, lagged_matrices=matrices[:, None], evidence=np.array([[0.01]]),
+        )
         Path(command[4]).write_text(json.dumps({
             "upstream_provenance": {"module": "causalized_gc", "version": "official"},
             "windows": [{"evidence_keys": {"pVal_corr_": "evidence"}} for _ in segments],

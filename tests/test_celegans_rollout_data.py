@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import h5py
@@ -13,7 +14,10 @@ from omegaconf import OmegaConf
 from test_dataset_loaders import _write_bundle_fixture
 
 from effectome.data_module import NeuralRecording, get_loader
+from effectome.data_module.schema import EndpointMetadata
 from effectome.experiments.celegans_rollout_data import load_worm, plan_worm
+from effectome.workflows import celegans_rollout
+from effectome.workflows.cross_method import load_cross_method_profile
 
 REQUEST = {
     "readout_fraction": 0.35,
@@ -76,6 +80,27 @@ def test_worm_plan_rejects_nonfinite_data_and_short_block() -> None:
     recording.traces[0, -1] = np.nan
     with pytest.raises(ValueError, match="finite neural observations"):
         plan_worm(recording, **REQUEST)
+
+
+def test_worm_preflight_reopens_the_selected_empirical_csl_methods(tmp_path, monkeypatch):
+    repo = Path(__file__).resolve().parents[1]
+    recording = _recording()
+    recording.metadata["verified_source_sha256"] = {}
+    recording.endpoint_metadata["motif"] = EndpointMetadata(endpoint_kind="fictive")
+    monkeypatch.setattr(celegans_rollout, "load_worm", lambda *_args, **_kwargs: recording)
+    monkeypatch.setattr(celegans_rollout, "plan_worm", lambda data, **_settings: plan_worm(data, **REQUEST))
+
+    _, models = load_cross_method_profile("empirical_csl")
+    assert celegans_rollout._protocol(repo)["methods"] == {
+        name: asdict(model) for name, model in models.items()
+    }
+
+    chosen = ("fast_cgc", "pcmci")
+    celegans_rollout.preflight(repo, tmp_path, method_names=chosen)
+    frozen = celegans_rollout._load_preflight(repo, tmp_path)
+    assert frozen["protocol"]["methods"] == {name: asdict(models[name]) for name in chosen}
+    with pytest.raises(ValueError, match="different dataset or protocol"):
+        celegans_rollout.preflight(repo, tmp_path, method_names=("fast_cgc",))
 
 
 def test_worm_loader_verifies_files_and_uses_unfiltered_source(tmp_path: Path) -> None:

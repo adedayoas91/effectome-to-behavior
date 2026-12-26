@@ -153,9 +153,10 @@ class WormReplay:
     def forecast(
         self, model: AdditiveMechanism, origin: int, disconnected: tuple[int, ...] = ()
     ) -> np.ndarray:
+        history = self.neural[origin + 1 - model.n_lags : origin + 1]
         return timing_forecasts(
             (model,),
-            self.neural[origin : origin + 1],
+            model.initial_state(history)[None],
             np.array([origin]),
             self.readout,
             self.config,
@@ -167,8 +168,9 @@ class WormReplay:
         self, model: AdditiveMechanism, position: int, disconnected: tuple[int, ...] = ()
     ) -> np.ndarray:
         origin = int(self.plan.origins[position])
+        history = self.neural[origin + 1 - model.n_lags : origin + 1]
         decoded = decoded_paths(
-            model, self.neural[origin], origin, self.readout, self.config,
+            model, model.initial_state(history), origin, self.readout, self.config,
             output_width=self.readout.n_classes, disconnected=disconnected,
         )
         return _probabilities(decoded, (self.config.n_rollouts, self.config.horizon, self.readout.n_classes))
@@ -176,7 +178,7 @@ class WormReplay:
     def metadata(self, index: int) -> dict[str, Any]:
         names = self.recording.metadata
         roi_ids = self.recording.neuron_ids.tolist()
-        counts = self.pooled.support.sum(axis=1).tolist()
+        counts = self.pooled.support.reshape(-1, len(roi_ids), len(roi_ids)).sum(axis=(0, 2)).tolist()
         neurons = [
             {"id": roi, "name": name, "raw_name": raw, "outgoing_edges": count}
             for roi, name, raw, count in zip(
@@ -326,7 +328,15 @@ class Explorer:
         origin = int(worm.plan.origins[position])
         model, factual = self._factual(index, position, method)
         disconnected = worm.forecast(model, origin, removed) if removed else factual
-        sources, targets = np.nonzero(model.support)
+        edges_by_lag = [
+            [[int(source), int(target), float(weights[source, target])]
+             for source, target in np.argwhere(support)]
+            for support, weights in zip(
+                model.support.reshape(model.n_lags, *model.support.shape[-2:]),
+                model.cross_weights.reshape(model.n_lags, *model.cross_weights.shape[-2:]),
+                strict=True,
+            )
+        ]
         return {
             "worm": index,
             "origin": origin,
@@ -343,11 +353,9 @@ class Explorer:
             "factual": factual.tolist(),
             "disconnected": disconnected.tolist(),
             "delta_pp": (100 * (disconnected - factual)).tolist(),
-            "removed_edges": int(model.support[list(removed), :].sum()),
-            "effectome": [
-                [int(source), int(target), float(model.cross_weights[source, target])]
-                for source, target in zip(sources, targets, strict=True)
-            ],
+            "removed_edges": int(model.support[..., list(removed), :].sum()),
+            "effectome": edges_by_lag[0],
+            **({"effectome_by_lag": edges_by_lag} if model.n_lags > 1 else {}),
         }
 
     def _models(

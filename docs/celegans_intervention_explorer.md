@@ -46,7 +46,7 @@ Stop it with Ctrl+C. [C. elegans notebook workflow](../notebooks/README.md#c-ele
   pooled or local mechanism selected at that origin by the frozen policy.
   Refit the local parameters on the original trailing history when needed.
 - **Connections off.** Zero the selected sources' outgoing cross-neuron
-  weights. Self-history and incoming effects from outside the selected
+  weights at every fitted lag. Self-history and incoming effects from outside the selected
   group still contribute to its activity. Restore a switch to restore
   that source's fitted outgoing weights.
 - **Motif probabilities.** Start both rollouts at the same neural state and
@@ -56,7 +56,8 @@ Stop it with Ctrl+C. [C. elegans notebook workflow](../notebooks/README.md#c-ele
   with zero outgoing support leaves the forecast unchanged.
 - **Effectome connectivity matrix.** Show the signed cross-neuron weights
   of the selected pooled or trailing local fit. Rows are sources and
-  columns are targets, in recording-local ROI order. Blue indicates a
+  columns are targets, in recording-local ROI order. Use **Lag** to show
+  the weights for a specific delay in frames. Blue indicates a
   negative weight and orange a positive weight. The color scale is
   symmetric around zero and saturates at the 90th percentile of nonzero
   weight magnitudes for each fit. Grey marks switched-off rows, and

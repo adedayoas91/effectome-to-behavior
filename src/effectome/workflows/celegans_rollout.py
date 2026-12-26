@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from math import isfinite
@@ -60,7 +61,7 @@ def _positive_integer(value: Any, name: str) -> int:
     return value
 
 
-def _protocol(repo: Path) -> dict[str, Any]:
+def _protocol(repo: Path, *, method_names: Sequence[str] | None = None) -> dict[str, Any]:
     settings = OmegaConf.to_container(OmegaConf.load(repo / CONFIG), resolve=True)
     if not isinstance(settings, dict):
         raise ValueError("C. elegans configuration must be a mapping")
@@ -71,8 +72,9 @@ def _protocol(repo: Path) -> dict[str, Any]:
     alpha = settings["rollout"]["ridge_alpha"]
     if not 0 < frequency <= 1 or not isfinite(alpha) or alpha <= 0:
         raise ValueError("support_frequency must be in (0, 1] and ridge_alpha must be finite and positive")
-    _, gc = load_cross_method_profile("csl_sanity", config_root=repo / "conf")
-    methods = {**gc, "pcmci": ConnectivityConfig(name="pcmci", max_lag=1, alpha=0.05, extra={"tau_min": 1})}
+    _, methods = load_cross_method_profile(
+        "empirical_csl", config_root=repo / "conf", method_names=method_names,
+    )
     packages = {name: version(name) for name in ("numpy", "scikit-learn", "scipy", "fastcgc")}
     try:
         tigramite = version("tigramite")
@@ -80,7 +82,7 @@ def _protocol(repo: Path) -> dict[str, Any]:
         tigramite = None
     return {
         "settings": settings,
-        "methods": {name: asdict(methods[name]) for name in METHOD_LABELS},
+        "methods": {name: asdict(config) for name, config in methods.items()},
         "dataset_config_sha256": _digest(repo / "conf/data/c_elegans.yaml"),
         "implementation": implementation_fingerprint(repo),
         "packages": {**packages, "tigramite": tigramite},
@@ -113,6 +115,7 @@ def preflight(
     *,
     worm_indices: tuple[int, ...] = (0,),
     data_root: Path | None = None,
+    method_names: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Verify the pinned dataset and freeze each recording's causal forecast grid."""
     if (
@@ -122,7 +125,7 @@ def preflight(
     ):
         raise ValueError("worm_indices must contain distinct nonnegative integer indices")
     source = data_root.resolve() if data_root is not None else None
-    protocol = _protocol(repo)
+    protocol = _protocol(repo, method_names=method_names)
     settings = protocol["settings"]
     worms = []
     for worm_index in worm_indices:
@@ -145,7 +148,13 @@ def _load_preflight(repo: Path, output_root: Path) -> dict[str, Any]:
     content = {key: value for key, value in frozen.items() if key != "signature"}
     if frozen["signature"] != content_fingerprint(content):
         raise ValueError("The saved preflight does not match its content fingerprint.")
-    if content_fingerprint(frozen["protocol"]) != content_fingerprint(_protocol(repo)):
+    protocol = _protocol(repo)
+    protocol["methods"] = {
+        name: config
+        for name, config in protocol["methods"].items()
+        if name in frozen["protocol"].get("methods", ())
+    }
+    if content_fingerprint(frozen["protocol"]) != content_fingerprint(protocol):
         raise ValueError("The implementation, configuration or runtime changed. Use a new RUN_ID and run 00.")
     return frozen
 
@@ -249,7 +258,12 @@ def _forecast_method(
     n_classes = readout.n_classes
     labels = recording.behavior["motif"]
     training = slice(plan.readout_stop, plan.training_stop)
-    pooled = fit_transition_mechanism(neural[training][None], support, rollout["ridge_alpha"])
+    training_history = neural[training][None]
+    penalty = rollout["ridge_alpha"]
+    pooled = (
+        fit_transition_mechanism(training_history, support, penalty)
+        if support.ndim == 2 else fit_timing_mechanisms(training_history, support, penalty)[0]
+    )
     config = _rollout_config(plan, settings, index)
     shape = (len(plan.origins), n_classes)
     base, local = np.empty(shape), np.empty(shape)
@@ -257,7 +271,7 @@ def _forecast_method(
         batch = slice(start, start + rollout["batch_size"])
         origins = plan.origins[batch]
         histories = _histories(neural, origins, plan.history)
-        states = histories[:, -1]
+        states = pooled.initial_state(histories)
         base[batch] = timing_forecasts(
             [pooled] * len(states),
             states,
@@ -266,7 +280,7 @@ def _forecast_method(
             config,
             output_width=n_classes,
         )
-        local_models = fit_timing_mechanisms(histories, support, rollout["ridge_alpha"])
+        local_models = fit_timing_mechanisms(histories, support, penalty)
         local[batch] = timing_forecasts(
             local_models,
             states,
@@ -300,6 +314,7 @@ def _forecast_method(
         "recording_id": inventory["recording_id"],
         "forecast_origins": len(plan.origins),
         "support_edges": int(support.sum()),
+        "support_lags": pooled.n_lags,
         "local_fraction": float(choice.mean()),
         "readout_iterations": readout.metadata["iterations"],
         "readout_max_iter": readout.metadata["max_iter"],
@@ -432,7 +447,7 @@ def _disconnect(
         for selected, model in zip(np.flatnonzero(choice), local, strict=True):
             models[selected] = model
     config = _rollout_config(plan, settings, case["fit_summary"]["worm_index"])
-    states = histories[:, -1]
+    states = pooled.initial_state(histories)
     factual = timing_forecasts(models, states, origins, readout, config, output_width=readout.n_classes)
     np.testing.assert_allclose(
         factual,
@@ -457,7 +472,7 @@ def _disconnect(
         result = {
             "roi_id": roi,
             "recorded_name": recording.metadata["raw_neuron_names"][source],
-            "outgoing_support_edges": int(pooled.support[source].sum()),
+            "outgoing_support_edges": int(pooled.support[..., source, :].sum()),
             "effect_origins": len(origins),
             "mean_abs_probability_shift": float(np.abs(delta).mean()),
             "mean_shift_by_motif": dict(zip(case["motif_names"], delta.mean(axis=0).tolist(), strict=True)),

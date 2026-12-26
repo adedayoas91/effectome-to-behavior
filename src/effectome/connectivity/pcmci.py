@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
-from .base import ConnectivityEstimator
+from .base import ConnectivityConfig, ConnectivityEstimator
 from .registry import register_connectivity
 
 
-def _collapse_tigramite_results(
+def _significant_lag_statistics(
     val_matrix: np.ndarray,
     p_matrix: np.ndarray,
     *,
@@ -19,14 +21,26 @@ def _collapse_tigramite_results(
     pmat = np.asarray(p_matrix, dtype=np.float64)
     if not 1 <= tau_min < val.shape[2]:
         raise ValueError("directed PCMCI adapters require positive lags within tau_max")
-    lag_slice = slice(tau_min, val.shape[2])
-    sig = np.where(pmat[:, :, lag_slice] <= alpha, val[:, :, lag_slice], 0.0)
-    strongest = np.argmax(np.abs(sig), axis=2)
-    rows = np.arange(sig.shape[0])[:, None]
-    cols = np.arange(sig.shape[1])[None, :]
-    influence = sig[rows, cols, strongest]
-    np.fill_diagonal(influence, 0.0)
-    return influence
+    kept = (pmat[:, :, 1:] <= alpha) & (np.arange(1, val.shape[2]) >= tau_min)
+    lagged = np.moveaxis(np.where(kept, val[:, :, 1:], 0.0), -1, 0)
+    diagonal = np.arange(val.shape[0])
+    lagged[:, diagonal, diagonal] = 0.0
+    return lagged
+
+
+def _strongest_lag(lagged: np.ndarray) -> np.ndarray:
+    strongest = np.argmax(np.abs(lagged), axis=-3, keepdims=True)
+    return np.take_along_axis(lagged, strongest, axis=-3).squeeze(axis=-3)
+
+
+def _collapse_tigramite_results(
+    val_matrix: np.ndarray,
+    p_matrix: np.ndarray,
+    *,
+    alpha: float,
+    tau_min: int,
+) -> np.ndarray:
+    return _strongest_lag(_significant_lag_statistics(val_matrix, p_matrix, alpha=alpha, tau_min=tau_min))
 
 
 def _jpcmci_node_classification(
@@ -43,6 +57,38 @@ def _jpcmci_node_classification(
     return dict(node_classification)
 
 
+def run_pcmciplus(segment: np.ndarray, config: ConnectivityConfig) -> dict[str, Any]:
+    """Return Tigramite's raw PCMCI+ evidence for one neural history."""
+    try:
+        from tigramite import data_processing as pp
+        from tigramite.independence_tests.parcorr import ParCorr
+        from tigramite.pcmci import PCMCI
+    except ImportError as exc:  # pragma: no cover
+        raise ImportError(
+            "PCMCI+ requires Tigramite in the active venv. Install it in `.venv` first."
+        ) from exc
+
+    x = np.asarray(segment, dtype=np.float64)
+    minimum_sample = config.extra.get("min_reference_sample", 0)
+    if type(minimum_sample) is not int or not 0 <= minimum_sample < len(x):
+        raise ValueError("PCMCI+ min_reference_sample must be an integer within the history")
+    reference_points = np.arange(minimum_sample, len(x)) if minimum_sample else None
+    estimator = PCMCI(
+        dataframe=pp.DataFrame(
+            x, var_names=[str(i) for i in range(x.shape[1])], reference_points=reference_points,
+        ),
+        cond_ind_test=ParCorr(),
+        verbosity=0,
+    )
+    results: dict[str, Any] = estimator.run_pcmciplus(
+        tau_min=int(config.extra.get("tau_min", 1)),
+        tau_max=max(1, config.max_lag),
+        pc_alpha=config.extra.get("pc_alpha", config.alpha),
+        **config.extra.get("run_kwargs", {}),
+    )
+    return results
+
+
 @register_connectivity("pcmci")
 class PCMCIConnectivity(ConnectivityEstimator):
     """Directed connectivity from PCMCI+."""
@@ -50,35 +96,26 @@ class PCMCIConnectivity(ConnectivityEstimator):
     directed = True
     weight_semantics = "signed_mci_dependence_statistic"
 
-    def estimate(self, segment: np.ndarray) -> np.ndarray:
-        try:
-            from tigramite import data_processing as pp
-            from tigramite.independence_tests.parcorr import ParCorr
-            from tigramite.pcmci import PCMCI
-        except ImportError as exc:  # pragma: no cover
-            raise ImportError(
-                "PCMCI+ requires Tigramite in the active venv. Install it in `.venv` first."
-            ) from exc
-
-        x = np.asarray(segment, dtype=np.float64)
-        tau_min = int(self.cfg.extra.get("tau_min", 1))
-        pcmci = PCMCI(
-            dataframe=pp.DataFrame(x, var_names=[str(i) for i in range(x.shape[1])]),
-            cond_ind_test=ParCorr(),
-            verbosity=0,
-        )
-        results = pcmci.run_pcmciplus(
-            tau_min=tau_min,
-            tau_max=max(1, self.cfg.max_lag),
-            pc_alpha=self.cfg.extra.get("pc_alpha", self.cfg.alpha),
-            **self.cfg.extra.get("run_kwargs", {}),
-        )
-        return _collapse_tigramite_results(
+    def _estimate_lag_statistics(self, segment: np.ndarray) -> np.ndarray:
+        results = run_pcmciplus(segment, self.cfg)
+        return _significant_lag_statistics(
             results["val_matrix"],
             results["p_matrix"],
             alpha=self.cfg.alpha,
-            tau_min=tau_min,
+            tau_min=int(self.cfg.extra.get("tau_min", 1)),
         )
+
+    def estimate(self, segment: np.ndarray) -> np.ndarray:
+        return _strongest_lag(self._estimate_lag_statistics(segment))
+
+    def estimate_sequence(self, segments) -> np.ndarray:
+        self._window_lagged = np.stack([
+            self._estimate_lag_statistics(segment) for segment in segments.segments
+        ])
+        return _strongest_lag(self._window_lagged)
+
+    def _lagged_output(self) -> np.ndarray | None:
+        return getattr(self, "_window_lagged", None)
 
 
 @register_connectivity("jpcmci")

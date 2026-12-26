@@ -1,0 +1,20 @@
+# Five independent CSL estimators for the C. elegans and V2a-RSN workflows.
+comparison:
+  n_dims: 3
+  n_manifold_states: 3
+  positive_lag: 1
+  native_states: 3
+  evaluation_fraction: 0.25
+  decoder_c: 1.0
+  seed: 42
+methods: [conventional_cgc, conventional_cgc_star, fast_cgc, fast_cgc_star, pcmci]
+connectivity_overrides:
+  conventional_cgc: &gc_history
+    max_lag: 2
+    extra: {n_pasts: 5}
+  conventional_cgc_star: *gc_history
+  fast_cgc: *gc_history
+  fast_cgc_star: *gc_history
+  pcmci:
+    max_lag: 2
+    extra: {tau_min: 1, min_reference_sample: 5}

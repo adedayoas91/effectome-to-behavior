@@ -1,8 +1,8 @@
 """Standalone transport for the official conventional GC package (no effectome imports).
 
 Run with the Python environment pinned under tools/conventional-cgc. All windows
-share one process to amortize the upstream Numba compiler startup. No causal
-structure algorithm is implemented here: support is the native graph's nonzeros.
+share one process to amortize the upstream Numba compiler startup. The worker
+exports the native graph and its positive-lag decisions from fitted evidence.
 """
 
 from __future__ import annotations
@@ -18,11 +18,45 @@ from typing import Any
 
 import numpy as np
 
+_LAG_EVIDENCE = ("corr_", "pVal_corr_", "inv_corr_", "pVal_inv_corr_")
+
+
+def _lag_support(
+    evidence: dict[str, np.ndarray],
+    support: np.ndarray,
+    n_pasts: int,
+    n_lags: int,
+    alpha: float,
+    beta: float,
+) -> np.ndarray:
+    if n_lags == 1:
+        return support[None]
+    n_neurons = support.shape[0]
+    expected_shape = ((n_pasts + 1) * n_neurons, n_neurons)
+    if any(name not in evidence or evidence[name].shape != expected_shape for name in _LAG_EVIDENCE):
+        raise RuntimeError("conventional GC did not expose the expected lag-block evidence")
+    corr, p_corr, inv_corr, p_inv_corr = (evidence[name] for name in _LAG_EVIDENCE)
+    selected = slice(n_neurons, (n_lags + 1) * n_neurons)
+    tested = np.logical_and(
+        corr[selected] * (p_corr[selected] <= alpha),
+        inv_corr[selected] * (p_inv_corr[selected] <= beta),
+    )
+    # The upstream merged export weights selected links by contemporaneous
+    # correlation. Preserve its nonzero convention and exclude self-edges.
+    lagged = tested.reshape(n_lags, n_neurons, n_neurons) & support
+    if not np.array_equal(lagged.any(axis=0), support):
+        raise RuntimeError("conventional GC lag evidence disagrees with the merged native graph")
+    return lagged
+
 
 def run_job(input_path: Path, output_path: Path, metadata_path: Path) -> None:
     with np.load(input_path, allow_pickle=False) as payload:
         segments = np.asarray(payload["segments"], dtype=np.float64)
         options = json.loads(str(payload["options"]))
+    n_lags = options.get("n_lags", 1)
+    n_pasts = options.get("n_pasts", n_lags)
+    if type(n_lags) is not int or type(n_pasts) is not int or not 1 <= n_lags <= n_pasts:
+        raise ValueError("conventional GC requires integer 1 <= n_lags <= n_pasts")
     module_name = options["upstream_module"]
     if module_name not in {"causalized_gc", "d_CSL"}:
         raise ValueError("conventional upstream_module must be causalized_gc or d_CSL")
@@ -38,12 +72,12 @@ def run_job(input_path: Path, output_path: Path, metadata_path: Path) -> None:
     if direct_url:
         provenance["direct_url"] = json.loads(direct_url)
     output: dict[str, Any] = {}
-    matrices, windows = [], []
+    matrices, lagged_matrices, windows = [], [], []
     for index, segment in enumerate(segments):
         seed = options["seed"] + index
         np.random.seed(seed)
         kwargs = {
-            "n_perm": options["n_perm"], "n_pasts": 1, "n_lags": 1,
+            "n_perm": options["n_perm"], "n_pasts": n_pasts, "n_lags": n_lags,
             "temporal": True, "method": options["method"],
         }
         if module_name == "causalized_gc":
@@ -57,25 +91,32 @@ def run_job(input_path: Path, output_path: Path, metadata_path: Path) -> None:
         ), dtype=np.float64)
         if native.shape != (segment.shape[1], segment.shape[1]) or not np.isfinite(native).all():
             raise RuntimeError("conventional native graph has invalid shape or nonfinite weights")
-        support = (native != 0).astype(np.float64)
-        np.fill_diagonal(support, 0.0)
+        support = native != 0
+        np.fill_diagonal(support, False)
         matrices.append(support)
         native_key = f"window_{index}__native_matrix"
         output[native_key] = native
         evidence_keys = {"native_matrix": native_key}
-        for name in ("corr_", "pVal_corr_", "inv_corr_", "pVal_inv_corr_", "conn_mat"):
+        evidence = {}
+        for name in (*_LAG_EVIDENCE, "conn_mat"):
             value = getattr(estimator, name, None)
             if value is not None:
                 key = f"window_{index}__{name}"
-                output[key] = np.asarray(value)
+                evidence[name] = output[key] = np.asarray(value)
                 evidence_keys[name] = key
+        lagged_matrices.append(
+            _lag_support(evidence, support, n_pasts, n_lags, options["alpha"], options["beta"])
+        )
         windows.append({
             "evidence_keys": evidence_keys,
             "requested_seed": seed,
             "seed_policy": "requested_only; upstream_CPU_threaded_NumPy/Numba_rng_not_controlled",
-            "support_extraction": "native_graph_nonzeros; simulation=True excludes tau0; n_lags=1",
+            "support_extraction": f"native_graph_nonzeros; simulation=True excludes tau0; n_lags={n_lags}",
+            "n_lags": n_lags,
+            "n_pasts": n_pasts,
         })
-    output["matrices"] = np.stack(matrices)
+    output["matrices"] = np.stack(matrices).astype(np.float64)
+    output["lagged_matrices"] = np.stack(lagged_matrices).astype(np.float64)
     np.savez(output_path, **output)
     metadata_path.write_text(json.dumps({"upstream_provenance": provenance, "windows": windows}))
 

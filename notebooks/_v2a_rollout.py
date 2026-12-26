@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,7 @@ def prepare_v2a(
     *,
     recording_ids: tuple[str, ...] = RECORDING_IDS,
     profile: str = "v2a_csl",
+    method_names: Sequence[str] | None = None,
     groups: dict[str, dict[str, list[str]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Freeze recording, estimator, and timing choices after preparing the input checkpoints."""
@@ -84,7 +85,11 @@ def prepare_v2a(
     window_data = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
     if not isinstance(window_data, dict):
         raise TypeError(f"Expected a mapping in {path}")
-    comparison, methods = load_cross_method_profile(profile, config_root=repo / "conf")
+    comparison, methods = load_cross_method_profile(
+        "empirical_csl" if profile == "v2a_csl" else profile,
+        config_root=repo / "conf",
+        method_names=method_names,
+    )
     settings = V2aPreflight(
         recording_ids, profile, data_configs, WindowConfig(**{str(k): v for k, v in window_data.items()}),
         comparison, methods, groups,
@@ -114,6 +119,7 @@ def prepare_v2a(
         summary.append({
             "Recording": recording_id,
             "Profile": profile,
+            "CSL methods": ", ".join(settings.methods),
             "ROIs": recording.n_neurons,
             "Source frames": source_frames,
             "Retained frames": recording.n_timepoints,

@@ -18,6 +18,7 @@ from effectome.data_module.schema import WindowedSegments
 from effectome.dynamics import GraphStateConfig, ProbabilisticStateConfig, TransitionConfig
 from effectome.manifold import ManifoldConfig
 from effectome.utils.io import save_artifact
+from notebooks import _build_celegans_rollout
 from notebooks._build_notebooks import (
     DatasetSpec,
     datasetize_cells,
@@ -104,18 +105,20 @@ def test_method_notebook_files_are_flattened():
             assert not any(path.is_dir() for path in stage_directory.iterdir())
 
 
-def test_worm_rollout_has_three_ordered_notebooks_using_one_run():
+def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkeypatch):
     expected_workflow = {
-        "00_data_and_timing.ipynb": (
-            "preflight(REPO, OUTPUT_ROOT, worm_indices=WORM_INDICES, data_root=DATA_ROOT)"
-        ),
+        "00_data_and_timing.ipynb": "method_names=CSL_METHODS",
         "01_fit_and_forecast.ipynb": "run_forecasts(REPO, OUTPUT_ROOT)",
         "02_score_and_disconnections.ipynb": "summarize(REPO, OUTPUT_ROOT, disconnect_rois=DISCONNECT_ROIS)",
     }
     paths = sorted(WORM_ROLLOUT.rglob("*.ipynb"))
     assert paths == [WORM_ROLLOUT / name for name in expected_workflow]
+    monkeypatch.setattr(_build_celegans_rollout, "ROOT", tmp_path)
+    _build_celegans_rollout.main()
     for path in paths:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads((tmp_path / path.name).read_text(encoding="utf-8"))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert [cell["source"] for cell in saved["cells"]] == [cell["source"] for cell in payload["cells"]]
         cells = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]
         assert all(cell["execution_count"] is None and cell["outputs"] == [] for cell in cells)
         code = "\n".join("".join(cell["source"]) for cell in cells)
@@ -124,6 +127,7 @@ def test_worm_rollout_has_three_ordered_notebooks_using_one_run():
         assert expected_workflow[path.name] in code
         assert "from effectome.workflows.celegans_rollout import" in code
     assert "WORM_INDICES = (0, 1, 2, 3, 4)" in paths[0].read_text(encoding="utf-8")
+    assert "CSL_METHODS = None" in paths[0].read_text(encoding="utf-8")
 
 
 def _legacy_executable_notebooks():

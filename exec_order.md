@@ -66,8 +66,11 @@ Set the same fresh `RUN_ID`, for example `"motif-csl-01"`, in all
 three notebooks. Notebook 00 verifies `NoStim_Data.mat`, `ClassIDs_279.mat`,
 and `Order279.mat` and freezes timing for all five worms by default.
 Set `DATA_ROOT` in notebook 00 if those files are elsewhere. Notebook 01 fits
-a shared readout and independent tracks for conventional c-GC, conventional
-c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+.
+a shared readout and independent graphs for conventional c-GC, conventional
+c-GC*, fastC-GC, fastC-GC*, and PCMCI+ at lags 1 and 2. To run fewer
+estimators, set `CSL_METHODS` in notebook 00 to a tuple such as
+`("fast_cgc", "pcmci")`. Both datasets use the
+[shared CSL method configuration](conf/cross_method/empirical_csl.yaml).
 Notebook 02 scores them and can compute model disconnections for ROIs listed
 in `DISCONNECT_ROIS`. Results are in
 `outputs/celegans-rollout/motif-csl-01/`.
@@ -85,22 +88,23 @@ can use that run directly.
 1. [00 · Data and timing](notebooks/v2a_rsns/00_data_and_timing.ipynb) verifies
    the source recordings and saves the run settings and raw recording checkpoints.
 2. [01 · Fit and forecast](notebooks/v2a_rsns/01_fit_and_forecast.ipynb) fits
-   the five CSL estimators against the same held-out transition events within
+   the selected CSL estimators against the same held-out transition events within
    each recording. It saves the matrices and per-method scores.
 3. [02 · Compare connectivity](notebooks/v2a_rsns/02_compare_connectivity.ipynb)
    loads the fitted checkpoints and compares aligned ROI matrices and prediction
-   results. Set `EVALUATION_EVENT` and optionally `FOCUS_ROIS` to inspect
+   results. Set `EVALUATION_EVENT`, `GRAPH_LAG`, and optionally `FOCUS_ROIS` to inspect
    outgoing targets and omission scores by recording. You can rerun 02
    after changing those settings.
 
 Use the same fresh `RUN_ID` in all three notebooks, for example
-`"v2a-csl-02"`. Notebook 00 selects both recordings by default
+`"v2a-csl-01"`. Notebook 00 selects both recordings by default
 (`220119_F2_run11` and `220127_F4_run2`). Set `SELECTED_RECORDINGS` in 00
 to run a subset. The input loader matches the ICA selection: it keeps
 identified emitters followed by receivers, deduplicates ROI IDs in that
 order, and drops flagged frames from fluorescence and aligned tail angle.
 The default `v2a_csl` profile uses complete 60-second histories within
-contiguous stretches of the original recording. Choose
+contiguous stretches of the original recording. Set `CSL_METHODS` in
+notebook 00 to select a subset of the five default CSL methods. Choose
 `PROFILE = "development"` with a separate run ID for the historical
 eight-estimator comparison.
 

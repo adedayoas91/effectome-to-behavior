@@ -44,26 +44,29 @@ def decoded_paths(
         raise ValueError("output_width must be a positive integer")
     n_nodes = len(model.intercept)
     state = np.asarray(initial, dtype=float)
-    if state.shape != (n_nodes,) or not np.isfinite(state).all():
-        raise ValueError(f"initial state must be a finite vector with shape {(n_nodes,)}")
+    if state.shape != model.state_shape or not np.isfinite(state).all():
+        raise ValueError(f"initial observation or history must be finite with shape {model.state_shape}")
     _validate_origins(np.asarray([origin]), 1)
 
     removed = _disconnected(disconnected, n_nodes)
     if removed:
         weights = model.cross_weights.copy()
-        weights[list(removed), :] = 0.0
+        weights[..., list(removed), :] = 0.0
         model = replace(model, cross_weights=weights)
 
     artifact = _artifact(readout)
     innovations = np.random.default_rng(np.random.SeedSequence([config.seed, int(origin)])).normal(
         size=(config.horizon, config.n_rollouts, n_nodes)
     )
-    simulated = np.repeat(state[None, :], config.n_rollouts, axis=0)
+    simulated = np.repeat(state[None], config.n_rollouts, axis=0)
     decoded = []
     for innovation in innovations:
-        simulated = model.step(simulated, innovation)
-        simulated.setflags(write=False)
-        decoded.append(_predict(readout, simulated, "behavior", output_width=output_width))
+        following = model.step(simulated, innovation)
+        simulated = following if model.n_lags == 1 else np.concatenate(
+            (simulated[..., 1:, :], following[..., None, :]), axis=-2,
+        )
+        following.setflags(write=False)
+        decoded.append(_predict(readout, following, "behavior", output_width=output_width))
     if _artifact(readout) != artifact:
         raise ValueError("readout artifact changed during inference")
     return np.stack(decoded, axis=1)

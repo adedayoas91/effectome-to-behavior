@@ -25,13 +25,13 @@ logger = logging.getLogger(__name__)
 _INTERNAL_EXTRA_KEYS = frozenset({"lag_contract"})
 _METHOD_EXTRA_KEYS: dict[str, frozenset[str]] = {
     "correlation": frozenset(),
-    "fast_cgc": frozenset({"n_perm", "beta", "seed", "verbose"}),
-    "fast_cgc_star": frozenset({"n_perm", "beta", "seed", "verbose"}),
+    "fast_cgc": frozenset({"n_perm", "n_pasts", "beta", "seed", "verbose"}),
+    "fast_cgc_star": frozenset({"n_perm", "n_pasts", "beta", "seed", "verbose"}),
     "conventional_cgc": frozenset(
-        {"n_perm", "beta", "seed", "runtime_python", "upstream_module", "verbose"}
+        {"n_perm", "n_pasts", "beta", "seed", "runtime_python", "upstream_module", "verbose"}
     ),
     "conventional_cgc_star": frozenset(
-        {"n_perm", "beta", "seed", "runtime_python", "upstream_module", "verbose"}
+        {"n_perm", "n_pasts", "beta", "seed", "runtime_python", "upstream_module", "verbose"}
     ),
     "cgc": frozenset(
         {
@@ -71,7 +71,7 @@ _METHOD_EXTRA_KEYS: dict[str, frozenset[str]] = {
             "verbose",
         }
     ),
-    "pcmci": frozenset({"pc_alpha", "run_kwargs", "tau_min"}),
+    "pcmci": frozenset({"pc_alpha", "run_kwargs", "tau_min", "min_reference_sample"}),
     "jpcmci": frozenset(
         {
             "node_classification",

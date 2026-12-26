@@ -69,11 +69,13 @@ def main() -> None:
                 "# 00 · Data and timing",
                 "",
                 "Start here. Check the pinned BunDLe-Net NoStim files and freeze the worm list,",
-                "chronological splits, forecast timing, and five CSL estimator configurations.",
+                "chronological splits, forecast timing, and selected CSL estimator configurations.",
                 "",
                 "Select the project Python 3.14 `.venv` kernel. The default processes all five",
                 "worms separately. Use `WORM_INDICES = (0,)` for a quick pilot.",
-                "Set a new `RUN_ID` when changing the worm list or input settings, then use the same",
+                "Set `CSL_METHODS` to a subset of the",
+                "[shared method list](../../conf/cross_method/empirical_csl.yaml).",
+                "Set a new `RUN_ID` when changing these settings, then use the same",
                 "ID in notebooks 01 and 02.",
                 "[Environment and data setup](../README.md#c-elegans-motif-rollout)",
             ),
@@ -85,6 +87,7 @@ def main() -> None:
 # None uses data/c_elegans/bundle_net_raw in the application repository.
 DATA_ROOT = None
 WORM_INDICES = (0, 1, 2, 3, 4)
+CSL_METHODS = None  # All five by default. Example subset: ("fast_cgc", "pcmci")
 """
             ),
             code_cell(
@@ -93,7 +96,9 @@ import pandas as pd
 
 from effectome.workflows.celegans_rollout import preflight
 
-plans = preflight(REPO, OUTPUT_ROOT, worm_indices=WORM_INDICES, data_root=DATA_ROOT)
+plans = preflight(
+    REPO, OUTPUT_ROOT, worm_indices=WORM_INDICES, data_root=DATA_ROOT, method_names=CSL_METHODS,
+)
 overview_columns = ["recording_id", "neurons", "frames", "fps", "absent_training_motifs"]
 display(pd.DataFrame(plans).reindex(columns=overview_columns))
 for worm_plan in plans:
@@ -120,10 +125,9 @@ print("Saved", OUTPUT_ROOT / "preflight.json")
                 "# 01 · Fit and forecast",
                 "",
                 "Use the run prepared by [00 · Data and timing](00_data_and_timing.ipynb).",
-                "Fit a shared motif readout per worm, then fit conventional c-GC,",
-                "conventional c-GC*, fastC-GC, fastC-GC*, and lag-one PCMCI+ independently",
-                "on the same training windows. Each method supplies its own support for the",
-                "signed mechanism. Save pooled and trailing local forecasts at the same origins.",
+                "Fit a shared motif readout per worm, then fit the chosen CSL estimators independently",
+                "on the same training windows. Each method supplies separate lag-1 and lag-2",
+                "support for the signed mechanism. Save pooled and local forecasts at the same origins.",
                 "",
                 "The selector switches between paired pooled and local forecasts using past",
                 "forecasts whose targets have already been observed. The result table shows",
