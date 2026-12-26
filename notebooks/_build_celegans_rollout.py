@@ -1,4 +1,4 @@
-"""Generate the three notebooks for the within-worm motif rollout."""
+"""Generate the within-worm motif rollout and the longer-window comparison."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ print("Run directory", OUTPUT_ROOT)
 """
 
 
-def write_notebook(name: str, cells: list[dict]) -> None:
+def write_notebook(name: str, cells: list[dict], *, root: Path | None = None) -> None:
     """Write one clean notebook with stable cell identifiers."""
     payload = {
         "cells": [{"id": f"worm-rollout-{index}", **cell} for index, cell in enumerate(cells)],
@@ -57,8 +57,9 @@ def write_notebook(name: str, cells: list[dict]) -> None:
         "nbformat": 4,
         "nbformat_minor": 5,
     }
-    ROOT.mkdir(parents=True, exist_ok=True)
-    (ROOT / name).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    destination = ROOT if root is None else root
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / name).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -204,5 +205,113 @@ for evaluation in evaluations:
     )
 
 
+def write_long_discovery_notebook(root: Path) -> None:
+    write_notebook(
+        "00_compare_all_five_estimators.ipynb",
+        [
+            markdown_cell(
+                "# C. elegans · Five-estimator comparison",
+                "",
+                "Fit all five CSL estimators at lags 1 and 2. The 295-second discovery histories give",
+                "conventional c-GC and c-GC* enough samples for conditioning on five past frames.",
+                "Each worm supplies two overlapping discovery windows. The held-out forecast origins",
+                "and pooled and local forecast settings match the standard C. elegans run.",
+                "[Environment and data setup](../README.md#c-elegans-motif-rollout)",
+            ),
+            code_cell(BOOTSTRAP),
+            code_cell(
+                RUN_SETTINGS.replace("motif-csl-01", "motif-csl-long-01")
+                + """\
+
+DATA_ROOT = None
+WORM_INDICES = (0, 1, 2, 3, 4)
+WORKERS = 10
+DISCONNECT_ROIS = ()
+"""
+            ),
+            code_cell(
+                """\
+import os
+from contextlib import contextmanager
+
+import pandas as pd
+
+from effectome.workflows.celegans_rollout import METHOD_LABELS, preflight, run_forecasts, summarize
+
+
+@contextmanager
+def long_discovery():
+    key = "EFFECTOME_CELEGANS_DISCOVERY_SECONDS"
+    previous = os.environ.get(key)
+    os.environ[key] = "295.0"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+"""
+            ),
+            markdown_cell("## 1. Verify and save the run settings"),
+            code_cell(
+                """\
+with long_discovery():
+    plans = preflight(
+        REPO, OUTPUT_ROOT, worm_indices=WORM_INDICES, data_root=DATA_ROOT, method_names=tuple(METHOD_LABELS),
+    )
+display(pd.DataFrame([
+    {
+        "Recording": plan["recording_id"],
+        "ROIs": plan["neurons"],
+        "Discovery window (frames)": plan["timing"]["discovery_history"],
+        "Discovery windows": plan["timing"]["discovery_windows"],
+        "Held-out origins": plan["timing"]["forecast_origins"],
+    }
+    for plan in plans
+]))
+"""
+            ),
+            markdown_cell(
+                "## 2. Fit and forecast",
+                "",
+                "Each estimator can fit up to two discovery windows concurrently for the current worm.",
+                "Rerun this cell to resume and reuse completed estimator fits.",
+            ),
+            code_cell(
+                """\
+with long_discovery():
+    fits = run_forecasts(REPO, OUTPUT_ROOT, workers=WORKERS)
+display(pd.DataFrame(fits))
+"""
+            ),
+            markdown_cell(
+                "## 3. Compare held-out Brier scores",
+                "",
+                "Lower scores are better. The table includes any estimator whose fit was unavailable.",
+            ),
+            code_cell(
+                """\
+with long_discovery():
+    evaluations = summarize(REPO, OUTPUT_ROOT, disconnect_rois=DISCONNECT_ROIS)
+display(pd.DataFrame([
+    {
+        "Worm": row["worm_index"],
+        "Estimator": row["method"],
+        "Status": row["status"],
+        "Reason": row.get("reason"),
+        **row.get("brier", {}),
+    }
+    for row in evaluations
+]))
+print("Saved", OUTPUT_ROOT / "summary.json")
+"""
+            ),
+        ],
+        root=root,
+    )
+
+
 if __name__ == "__main__":
     main()
+    write_long_discovery_notebook(ROOT.with_name("c_elegans_long_discovery"))

@@ -86,6 +86,13 @@ can use that run directly.
 .venv/bin/python -m scripts.celegans_intervention_explorer --run-id motif-csl-01
 ```
 
+For the separate five-estimator run, execute the cells in order in the
+[295-second discovery notebook](notebooks/c_elegans_long_discovery/00_compare_all_five_estimators.ipynb).
+It writes to `outputs/celegans-rollout/motif-csl-long-01/`. It uses two
+overlapping discovery windows per worm and keeps the standard held-out
+forecast times. Open its results in the explorer with
+`--run-id motif-csl-long-01`.
+
 ## 5. Run the V2a-RSN shared-transition workflow
 
 1. [00 · Data and timing](notebooks/v2a_rsns/00_data_and_timing.ipynb) verifies

@@ -2,7 +2,7 @@ timing:
   readout_fraction: 0.35
   training_end_fraction: 0.65
   history_seconds: 25.6
-  discovery_seconds: 102.4
+  discovery_seconds: ${oc.decode:${oc.env:EFFECTOME_CELEGANS_DISCOVERY_SECONDS,102.4}}
   discovery_stride_seconds: 25.6
   horizon_seconds: 0.8
   target_seconds: 0.4

@@ -48,6 +48,14 @@ conventional CPU methods have saturated conditioning regressions at this
 setting. Notebook 01 records them as unavailable and fits the other methods
 with the declared windows. [Shared CSL configuration](../conf/cross_method/empirical_csl.yaml)
 
+The [separate five-estimator notebook](c_elegans_long_discovery/00_compare_all_five_estimators.ipynb)
+uses 295-second discovery histories and saves its own fits under
+`outputs/celegans-rollout/motif-csl-long-01/`. It uses the same held-out
+forecast origins and the same five-past, two-lag settings. Each worm has two
+overlapping discovery windows. With the existing 25% vote threshold, an edge
+selected in either window enters the forecast support. The standard
+C. elegans notebook sequence uses 102.4-second histories.
+
 Both empirical fit notebooks default to `WORKERS = 10`. The setting controls
 parallel connectivity fitting across windows for the GC estimators and PCMCI+.
 Set `WORKERS = 1` for serial fitting. The worker count can change when resuming
@@ -67,7 +75,7 @@ after notebook 01 to compare two fitted methods at a time. Both matrices and
 the corresponding motif shifts use the same origin and neuron selection.
 
 The older worm estimator, clustering, and visualization lanes remain in Git
-history. Regenerate the three active notebooks with
+history. Regenerate the C. elegans notebooks with
 `python -m notebooks._build_celegans_rollout`.
 
 ## V2a-RSN shared-transition notebooks

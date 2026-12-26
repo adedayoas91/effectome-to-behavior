@@ -22,7 +22,7 @@ def test_all_notebooks_validate_the_migrated_environment_and_compile():
     notebooks = sorted(NOTEBOOK_ROOT.rglob("*.ipynb"))
     assert notebooks
     for path in notebooks:
-        is_worm_rollout = path.parent.name == "c_elegans"
+        is_worm_rollout = path.parent.name in {"c_elegans", "c_elegans_long_discovery"}
         payload = json.loads(path.read_text())
         assert payload["metadata"]["language_info"]["version"].startswith("3.14"), path
         code = [cell for cell in payload["cells"] if cell["cell_type"] == "code"]

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from omegaconf import OmegaConf
 
 import notebooks._shared as shared
 from effectome.community import CommunityConfig
@@ -38,6 +40,7 @@ from notebooks._shared import (
 NOTEBOOKS = Path(__file__).resolve().parents[1] / "notebooks"
 V2A_REFERENCE = NOTEBOOKS / "v2a_rsns" / "220119_F2_run11"
 WORM_ROLLOUT = NOTEBOOKS / "c_elegans"
+WORM_LONG_DISCOVERY = NOTEBOOKS / "c_elegans_long_discovery"
 V2A_ROLLOUT = NOTEBOOKS / "v2a_rsns"
 LEGACY_WORM_SPEC = DatasetSpec(
     slug="c_elegans",
@@ -132,11 +135,29 @@ def test_worm_rollout_has_three_ordered_notebooks_using_one_run(tmp_path, monkey
     assert "CSL_METHODS = None" in paths[0].read_text(encoding="utf-8")
 
 
+def test_long_worm_discovery_notebook_uses_a_separate_run_and_scoped_timing(tmp_path, monkeypatch):
+    name = "00_compare_all_five_estimators.ipynb"
+    _build_celegans_rollout.write_long_discovery_notebook(tmp_path)
+    expected = json.loads((tmp_path / name).read_text(encoding="utf-8"))
+    assert expected == json.loads((WORM_LONG_DISCOVERY / name).read_text(encoding="utf-8"))
+    code = ["".join(cell["source"]) for cell in expected["cells"] if cell["cell_type"] == "code"]
+    assert 'RUN_ID = "motif-csl-long-01"' in code[1]
+    key = "EFFECTOME_CELEGANS_DISCOVERY_SECONDS"
+    monkeypatch.delenv(key, raising=False)
+    namespace = {}
+    exec(code[2], namespace)
+    config = NOTEBOOKS.parent / "conf/behavior_rollout_pipeline/celegans.yaml"
+    with namespace["long_discovery"]():
+        assert OmegaConf.load(config).timing.discovery_seconds == 295.0
+    assert key not in os.environ
+    assert OmegaConf.load(config).timing.discovery_seconds == 102.4
+
+
 def _legacy_executable_notebooks():
     return (
         path
         for path in sorted(NOTEBOOKS.rglob("*.ipynb"))
-        if path.parent not in (WORM_ROLLOUT, V2A_ROLLOUT)
+        if path.parent not in (WORM_ROLLOUT, WORM_LONG_DISCOVERY, V2A_ROLLOUT)
         and path.relative_to(NOTEBOOKS).parts[-2:] != ("09_cross_method", "shared_transitions.ipynb")
     )
 
@@ -184,6 +205,7 @@ def test_notebook_setup_imports_from_nested_directories():
         V2A_REFERENCE / "00_preprocessing" / "preprocess.ipynb",
         V2A_REFERENCE / "01_effectomes" / "cgc.ipynb",
         *sorted(WORM_ROLLOUT.glob("*.ipynb")),
+        *sorted(WORM_LONG_DISCOVERY.glob("*.ipynb")),
     ]
 
     for path in paths:
